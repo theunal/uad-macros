@@ -46,17 +46,17 @@ jobs:
       - name: Run tests
         # The UI snapshots are compiler-version specific and run in the pinned
         # `ui` job instead of on stable.
-                run: cargo test --lib --test routes --test head --test validator --test conflicts
+        run: cargo test --lib --test routes --test head --test validator --test conflicts
 
   msrv:
-    name: Check MSRV (1.99.1)
+    name: Check MSRV (1.100.1)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
 
-      - name: Install Rust 1.99.1
-        uses: dtolnay/rust-toolchain@1.99.1
+      - name: Install Rust 1.100.1
+        uses: dtolnay/rust-toolchain@1.100.1
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
@@ -65,7 +65,7 @@ jobs:
         run: cargo check --all-targets
 
   ui:
-    name: UI snapshots (1.99.1)
+    name: UI snapshots (1.100.1)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -73,8 +73,8 @@ jobs:
 
       # The .stderr snapshots are tied to compiler diagnostics, so this job is
       # pinned to the version they were generated with.
-      - name: Install Rust 1.99.1
-        uses: dtolnay/rust-toolchain@1.99.1
+      - name: Install Rust 1.100.1
+        uses: dtolnay/rust-toolchain@1.100.1
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
