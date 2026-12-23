@@ -2,8 +2,10 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::{ItemFn, LitStr};
 
-use super::authorize::parse_permission_paths;
-use super::common::{MiddlewareKind, attr_name, is_route_attr, normalize_route_path};
+use super::authorize::{parse_permission_paths, permission_variant};
+use super::common::{
+    MiddlewareKind, attr_name, is_route_attr, normalize_route_path, parse_middleware_attr,
+};
 
 /// `#[get("/path")]` or bare `#[get]`. Inside a `#[controller]` the bare form
 /// is rewritten to the controller prefix before this runs; outside a
@@ -66,13 +68,22 @@ fn expand(
                 }
                 public_attr = Some(a);
             }
+            // `#[controller]` removes this marker from routes it processes; a
+            // route that still has it is not inside a controller.
+            Some("skip_authorize") => {
+                return Err(syn::Error::new_spanned(
+                    &a,
+                    "#[skip_authorize] only opts out of controller-level permissions inside a \
+                     #[controller] module: remove it, or move the handler into a #[controller]",
+                ));
+            }
             Some("middleware") => {
-                let p: syn::Path = a.parse_args()?;
-                let kind = MiddlewareKind::from_path(&p)?;
-                if kind == MiddlewareKind::Auth && explicit_auth.is_none() {
-                    explicit_auth = Some(a.clone());
+                for kind in parse_middleware_attr(&a)? {
+                    if kind == MiddlewareKind::Auth && explicit_auth.is_none() {
+                        explicit_auth = Some(a.clone());
+                    }
+                    middleware_kinds.push(kind);
                 }
-                middleware_kinds.push(kind);
             }
             Some("authorize") => {
                 let tokens = match &a.meta {
@@ -138,7 +149,7 @@ fn expand(
 
     let mut perm_variants: Vec<syn::Ident> = Vec::new();
     for p in &authorize_paths {
-        let ident = p.segments[1].ident.clone();
+        let ident = permission_variant(p).clone();
         if !perm_variants.contains(&ident) {
             perm_variants.push(ident);
         }
@@ -153,6 +164,8 @@ fn expand(
         .map(|ident| quote! { crate::domain::permission::Permission::#ident });
 
     let method_ident = syn::Ident::new(&http_method.to_lowercase(), fn_name.span());
+    let method_literal = LitStr::new(http_method, fn_name.span());
+    let fn_name_str = fn_name.to_string();
     let state_path: syn::Path = syn::parse_quote!(std::sync::Arc<crate::state::AppState>);
 
     // IDE navigation anchor: re-emits the original permission paths (same
@@ -176,11 +189,67 @@ fn expand(
 
         #[doc(hidden)]
         fn #method_router_fn_name() -> axum::routing::MethodRouter<#state_path> {
+            // The compiler only sees one module at a time, so a duplicate
+            // route in another controller or module cannot be rejected at
+            // compile time. Scan every registration when the router is built
+            // and panic with the conflicting paths instead of letting Axum
+            // fail with a generic message.
+            fn __uad_route_shape(path: &str) -> ::std::string::String {
+                let trimmed = path.trim();
+                let mut out = ::std::string::String::with_capacity(trimmed.len() + 1);
+                out.push('/');
+                for segment in trimmed.split('/').filter(|s| !s.is_empty()) {
+                    if !out.ends_with('/') {
+                        out.push('/');
+                    }
+                    out.push_str(segment);
+                }
+                if trimmed.len() > 1 && trimmed.ends_with('/') && !out.ends_with('/') {
+                    out.push('/');
+                }
+                out.split('/')
+                    .map(|seg| {
+                        if seg.starts_with("{*") || seg.starts_with('*') {
+                            "{*}"
+                        } else if (seg.starts_with('{')
+                            && seg.ends_with('}')
+                            && !seg.starts_with("{{"))
+                            || seg.starts_with(':')
+                        {
+                            "{}"
+                        } else {
+                            seg
+                        }
+                    })
+                    .collect::<::std::vec::Vec<_>>()
+                    .join("/")
+            }
+            {
+                let my_shape = __uad_route_shape(#path);
+                let mut conflicts: ::std::vec::Vec<&'static str> = ::std::vec::Vec::new();
+                for reg in inventory::iter::<crate::routing::RouteRegistrar>() {
+                    if reg.method == #method_literal && __uad_route_shape(reg.path) == my_shape {
+                        conflicts.push(reg.path);
+                    }
+                }
+                if conflicts.len() > 1 {
+                    ::std::panic!(
+                        "duplicate route {} {}: {} registrations resolve to the same method and \
+                         route shape (paths: {}); handler `{}` is one of them",
+                        #method_literal,
+                        #path,
+                        conflicts.len(),
+                        conflicts.join(", "),
+                        #fn_name_str,
+                    );
+                }
+            }
             axum::routing::#method_ident(#fn_name)
         }
 
         inventory::submit! {
             crate::routing::RouteRegistrar {
+                method: #method_literal,
                 path: #path,
                 method_router_fn: #method_router_fn_name,
                 middlewares: &[#(#middleware_tokens),*],

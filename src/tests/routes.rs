@@ -3,11 +3,9 @@
 include!("support/app.rs");
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use axum::{Extension, Router};
 use domain::permission::Permission;
 use routing::{MiddlewareKind, RouteRegistrar};
 use tower::ServiceExt;
@@ -95,6 +93,89 @@ mod admin {
     async fn status() -> &'static str {
         "admin:status"
     }
+
+    // Opts out of controller-level permissions but keeps controller middleware.
+    #[skip_authorize]
+    #[get("/profile")]
+    async fn profile() -> &'static str {
+        "admin:profile"
+    }
+
+    // Opts out of controller-level permissions but keeps its own.
+    #[get("/audit")]
+    #[skip_authorize]
+    #[authorize(Permission::UserRead)]
+    async fn audit() -> &'static str {
+        "admin:audit"
+    }
+}
+
+#[uad_macros::controller("/nested")]
+#[uad_macros::middleware(auth)]
+#[uad_macros::authorize(Permission::AdminAccess)]
+mod nested {
+    use uad_macros::*;
+
+    #[get]
+    async fn root() -> &'static str {
+        "nested:root"
+    }
+
+    // A plain inline module adds its name to the prefix and inherits the
+    // controller middleware and permissions.
+    mod users {
+        use uad_macros::*;
+
+        #[get]
+        async fn list() -> &'static str {
+            "nested:users:list"
+        }
+
+        #[get("/{id}")]
+        #[skip_authorize]
+        async fn show() -> &'static str {
+            "nested:users:show"
+        }
+
+        #[get("/{id}/audit")]
+        #[authorize(Permission::UserRead)]
+        async fn audit() -> &'static str {
+            "nested:users:audit"
+        }
+
+        mod admin {
+            use uad_macros::*;
+
+            #[get("/stats")]
+            async fn stats() -> &'static str {
+                "nested:users:admin:stats"
+            }
+        }
+    }
+
+    // A nested #[controller] joins its prefix with the outer one and inherits
+    // the outer middleware and permissions as controller-level rules.
+    #[controller("/posts")]
+    mod posts {
+        use uad_macros::*;
+
+        #[get]
+        async fn feed() -> &'static str {
+            "nested:posts:feed"
+        }
+
+        #[post]
+        #[skip_authorize]
+        async fn create() -> &'static str {
+            "nested:posts:create"
+        }
+
+        #[public]
+        #[get("/open")]
+        async fn open() -> &'static str {
+            "nested:posts:open"
+        }
+    }
 }
 
 // Controller-level attributes written ABOVE #[controller] relocate below it.
@@ -157,6 +238,168 @@ mod root {
     }
 }
 
+#[uad_macros::controller("/dedupe")]
+#[uad_macros::middleware(auth)]
+#[uad_macros::middleware(auth_middleware)]
+mod dedupe {
+    use uad_macros::*;
+
+    #[get]
+    async fn index() -> &'static str {
+        "dedupe:index"
+    }
+}
+
+#[uad_macros::controller("/perms")]
+#[uad_macros::middleware(auth)]
+#[uad_macros::authorize(Permission::UserRead)]
+#[uad_macros::authorize(Permission::UserWrite, Permission::UserRead)]
+mod perms {
+    use uad_macros::*;
+
+    #[get]
+    async fn index() -> &'static str {
+        "perms:index"
+    }
+
+    #[get("/extra")]
+    #[authorize(Permission::AdminAccess)]
+    async fn extra() -> &'static str {
+        "perms:extra"
+    }
+}
+
+#[uad_macros::controller("/")]
+mod slash_prefix {
+    use uad_macros::*;
+
+    #[get("/slash-route")]
+    async fn index() -> &'static str {
+        "prefix:slash"
+    }
+}
+
+#[uad_macros::controller("   ")]
+mod blank_prefix {
+    use uad_macros::*;
+
+    #[get("/blank-route")]
+    async fn route() -> &'static str {
+        "prefix:blank"
+    }
+
+    #[post]
+    async fn root() -> &'static str {
+        "prefix:blank-root"
+    }
+}
+
+#[uad_macros::controller("/api/")]
+mod trailing_prefix {
+    use uad_macros::*;
+
+    #[get("/items")]
+    async fn items() -> &'static str {
+        "prefix:trailing-items"
+    }
+
+    #[post]
+    async fn root() -> &'static str {
+        "prefix:trailing-root"
+    }
+}
+
+// An empty controller is valid and registers no routes.
+#[uad_macros::controller("/empty")]
+mod empty {}
+
+#[uad_macros::controller("/mw")]
+#[uad_macros::middleware(auth, logging)]
+#[uad_macros::middleware(rate_limit(100), auth, rate_limit(100))]
+mod middleware_controller {
+    use uad_macros::*;
+
+    // Controller middleware is applied first; the duplicate `auth` in the
+    // route-level list is dropped while `cors` is appended.
+    #[get]
+    #[middleware(cors, auth)]
+    async fn index() -> &'static str {
+        "mw:index"
+    }
+
+    // Auth need not be the first entry; route-level authorize still sees it.
+    #[post("/ordered")]
+    #[middleware(logging, auth)]
+    #[authorize(Permission::UserWrite)]
+    async fn ordered() -> &'static str {
+        "mw:ordered"
+    }
+
+    #[put("/public")]
+    #[public]
+    async fn public_route() -> &'static str {
+        "mw:public"
+    }
+}
+
+#[uad_macros::get("/standalone-mw")]
+#[uad_macros::middleware(cors, rate_limit(25), logging, cors)]
+async fn standalone_multi_middleware() -> &'static str {
+    "standalone:multi-mw"
+}
+
+#[uad_macros::middleware(auth, rate_limit(5))]
+#[uad_macros::get("/above-mw")]
+async fn middleware_above_route_with_args() -> &'static str {
+    "above:mw"
+}
+
+#[uad_macros::controller("/qualified")]
+#[uad_macros::middleware(auth)]
+#[uad_macros::authorize(crate::domain::permission::Permission::UserRead)]
+mod qualified_permissions {
+    use uad_macros::*;
+
+    #[get]
+    async fn index() -> &'static str {
+        "qualified:index"
+    }
+
+    // Fully qualified path on the route, without importing `Permission`.
+    #[put("/fully")]
+    #[authorize(crate::domain::permission::Permission::AdminAccess)]
+    async fn fully() -> &'static str {
+        "qualified:fully"
+    }
+
+    // The same variant written both ways is deduplicated by variant.
+    #[post("/mixed")]
+    #[authorize(Permission::UserRead, crate::domain::permission::Permission::UserWrite)]
+    async fn mixed() -> &'static str {
+        "qualified:mixed"
+    }
+}
+
+#[uad_macros::authorize(
+    crate::domain::permission::Permission::UserRead,
+    crate::domain::permission::Permission::UserWrite
+)]
+#[uad_macros::get("/qualified-standalone")]
+#[uad_macros::middleware(auth)]
+async fn fully_qualified_standalone() -> &'static str {
+    "qualified:standalone"
+}
+
+#[uad_macros::get("/distinct/")]
+async fn distinct_with_slash() -> &'static str {
+    "distinct:slash"
+}
+
+#[uad_macros::get("/distinct")]
+async fn distinct_without_slash() -> &'static str {
+    "distinct:no-slash"
+}
+
 #[uad_macros::get("/standalone")]
 async fn standalone() -> &'static str {
     "standalone"
@@ -176,41 +419,36 @@ struct Resolved {
     public: bool,
 }
 
-const PROBE_METHODS: [Method; 6] = [
-    Method::GET,
-    Method::POST,
-    Method::PUT,
-    Method::DELETE,
-    Method::PATCH,
-    Method::OPTIONS,
-];
-
-fn single_route_app(reg: &RouteRegistrar) -> Router {
-    Router::new()
-        .route(reg.path, (reg.method_router_fn)())
-        .layer(Extension(CurrentUser))
-        .with_state(Arc::new(state::AppState))
-}
-
-/// RouteRegistrar does not store the HTTP method, so each route is probed
-/// with real requests; the response body identifies the handler.
+/// Each route is probed once with the HTTP method stored on its registration
+/// through the shared server-like router (`build_router` merges routers that
+/// share a path and applies the recorded middleware layers). The response
+/// body identifies the handler, so a wrong method metadata value fails the
+/// request instead of being silently papered over.
 async fn resolve(reg: &RouteRegistrar) -> (String, Method) {
+    let method = Method::from_bytes(reg.method.as_bytes()).unwrap_or_else(|e| {
+        panic!(
+            "invalid registered method {:?} for {}: {e}",
+            reg.method, reg.path
+        )
+    });
     let uri = reg.path.replace("{id}", "1");
-    for method in PROBE_METHODS {
-        let req = Request::builder()
-            .method(method.clone())
-            .uri(&uri)
-            .body(Body::empty())
-            .unwrap();
-        let res = single_route_app(reg).oneshot(req).await.unwrap();
-        if res.status() == StatusCode::OK {
-            let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
-                .await
-                .unwrap();
-            return (String::from_utf8(bytes.to_vec()).unwrap(), method);
-        }
-    }
-    panic!("route {} did not answer any probed method", reg.path);
+    let req = Request::builder()
+        .method(method.clone())
+        .uri(&uri)
+        .body(Body::empty())
+        .unwrap();
+    let res = crate::build_router().oneshot(req).await.unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "route {} {} did not answer with its registered method",
+        reg.method,
+        reg.path
+    );
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (String::from_utf8(bytes.to_vec()).unwrap(), method)
 }
 
 async fn routes() -> HashMap<String, Resolved> {
@@ -246,19 +484,48 @@ async fn registers_every_route_exactly_once() {
     assert_eq!(
         handlers,
         [
+            "above:mw",
+            "admin:audit",
             "admin:create_user",
             "admin:dashboard",
             "admin:list_users",
+            "admin:profile",
             "admin:status",
             "bare_outside",
+            "dedupe:index",
+            "distinct:no-slash",
+            "distinct:slash",
+            "mw:index",
+            "mw:ordered",
+            "mw:public",
+            "nested:posts:create",
+            "nested:posts:feed",
+            "nested:posts:open",
+            "nested:root",
+            "nested:users:admin:stats",
+            "nested:users:audit",
+            "nested:users:list",
+            "nested:users:show",
+            "perms:extra",
+            "perms:index",
             "posts:create",
             "posts:edit",
             "posts:list",
             "posts:show",
             "posts:touch",
+            "prefix:blank",
+            "prefix:blank-root",
+            "prefix:slash",
+            "prefix:trailing-items",
+            "prefix:trailing-root",
+            "qualified:fully",
+            "qualified:index",
+            "qualified:mixed",
+            "qualified:standalone",
             "reports:index",
             "root:index",
             "standalone",
+            "standalone:multi-mw",
             "users:create",
             "users:health",
             "users:list",
@@ -431,14 +698,299 @@ async fn controller_attributes_above_controller_macro_are_applied() {
 
 #[test]
 fn all_routes_merge_into_one_router_without_conflicts() {
-    let mut app: Router<Arc<state::AppState>> = Router::new();
-    for reg in inventory::iter::<RouteRegistrar> {
-        app = app.route(reg.path, (reg.method_router_fn)());
-    }
-    let _: Router = app.with_state(Arc::new(state::AppState));
+    let _: axum::Router = crate::build_router();
 }
 
 #[test]
 fn handlers_stay_callable_and_helpers_are_untouched() {
     assert_eq!(posts::helper(), 1);
+}
+
+#[tokio::test]
+async fn shared_path_methods_merge_and_middleware_layers_apply() {
+    let app = crate::build_router();
+
+    // GET and POST on /nested/posts are two registrations merged by path.
+    for (method, expected) in [
+        (Method::GET, "nested:posts:feed"),
+        (Method::POST, "nested:posts:create"),
+    ] {
+        let req = Request::builder()
+            .method(method)
+            .uri("/nested/posts")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(String::from_utf8(bytes.to_vec()).unwrap(), expected);
+    }
+
+    // Public route: no layers run, no CurrentUser extension is needed.
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/users/health")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn controller_duplicate_middleware_attributes_are_deduplicated() {
+    let r = route("dedupe:index").await;
+    assert_eq!((r.method, r.path), (Method::GET, "/dedupe"));
+    assert_eq!(r.middlewares, [MiddlewareKind::Auth]);
+}
+
+#[tokio::test]
+async fn multiple_controller_authorize_attributes_merge_in_order() {
+    let r = route("perms:index").await;
+    assert_eq!((r.method, r.path), (Method::GET, "/perms"));
+    assert_eq!(
+        r.middlewares,
+        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
+    );
+    assert_eq!(r.permissions, [Permission::UserRead, Permission::UserWrite]);
+
+    let extra = route("perms:extra").await;
+    assert_eq!((extra.method, extra.path), (Method::GET, "/perms/extra"));
+    assert_eq!(
+        extra.middlewares,
+        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
+    );
+    assert_eq!(
+        extra.permissions,
+        [
+            Permission::UserRead,
+            Permission::UserWrite,
+            Permission::AdminAccess
+        ]
+    );
+}
+
+#[tokio::test]
+async fn nested_modules_and_controllers_inherit_prefix_middleware_and_permissions() {
+    let root = route("nested:root").await;
+    assert_eq!((root.method, root.path), (Method::GET, "/nested"));
+    assert_eq!(
+        root.middlewares,
+        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
+    );
+    assert_eq!(root.permissions, [Permission::AdminAccess]);
+
+    let list = route("nested:users:list").await;
+    assert_eq!((list.method, list.path), (Method::GET, "/nested/users"));
+    assert_eq!(list.permissions, [Permission::AdminAccess]);
+
+    let show = route("nested:users:show").await;
+    assert_eq!(
+        (show.method, show.path),
+        (Method::GET, "/nested/users/{id}")
+    );
+    assert_eq!(show.middlewares, [MiddlewareKind::Auth]);
+    assert!(show.permissions.is_empty());
+
+    let audit = route("nested:users:audit").await;
+    assert_eq!(
+        (audit.method, audit.path),
+        (Method::GET, "/nested/users/{id}/audit")
+    );
+    assert_eq!(
+        audit.permissions,
+        [Permission::AdminAccess, Permission::UserRead]
+    );
+
+    let stats = route("nested:users:admin:stats").await;
+    assert_eq!(
+        (stats.method, stats.path),
+        (Method::GET, "/nested/users/admin/stats")
+    );
+    assert_eq!(
+        stats.middlewares,
+        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
+    );
+    assert_eq!(stats.permissions, [Permission::AdminAccess]);
+
+    let feed = route("nested:posts:feed").await;
+    assert_eq!((feed.method, feed.path), (Method::GET, "/nested/posts"));
+    assert_eq!(
+        feed.middlewares,
+        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
+    );
+    assert_eq!(feed.permissions, [Permission::AdminAccess]);
+
+    let create = route("nested:posts:create").await;
+    assert_eq!(
+        (create.method, create.path),
+        (Method::POST, "/nested/posts")
+    );
+    assert_eq!(create.middlewares, [MiddlewareKind::Auth]);
+    assert!(create.permissions.is_empty());
+
+    let open = route("nested:posts:open").await;
+    assert_eq!(
+        (open.method, open.path),
+        (Method::GET, "/nested/posts/open")
+    );
+    assert!(open.public);
+    assert!(open.middlewares.is_empty());
+    assert!(open.permissions.is_empty());
+}
+
+#[tokio::test]
+async fn skip_authorize_opts_out_of_controller_permissions_only() {
+    let profile = route("admin:profile").await;
+    assert_eq!(
+        (profile.method, profile.path),
+        (Method::GET, "/admin/profile")
+    );
+    assert_eq!(profile.middlewares, [MiddlewareKind::Auth]);
+    assert!(profile.permissions.is_empty());
+
+    let audit = route("admin:audit").await;
+    assert_eq!((audit.method, audit.path), (Method::GET, "/admin/audit"));
+    assert_eq!(
+        audit.middlewares,
+        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
+    );
+    assert_eq!(audit.permissions, [Permission::UserRead]);
+}
+
+#[tokio::test]
+async fn controller_prefix_forms_are_normalized() {
+    let r = route("prefix:slash").await;
+    assert_eq!((r.method, r.path), (Method::GET, "/slash-route"));
+
+    let r = route("prefix:blank").await;
+    assert_eq!((r.method, r.path), (Method::GET, "/blank-route"));
+
+    let r = route("prefix:blank-root").await;
+    assert_eq!((r.method, r.path), (Method::POST, "/"));
+
+    let r = route("prefix:trailing-items").await;
+    assert_eq!((r.method, r.path), (Method::GET, "/api/items"));
+
+    let r = route("prefix:trailing-root").await;
+    assert_eq!((r.method, r.path), (Method::POST, "/api"));
+}
+
+#[tokio::test]
+async fn trailing_slash_is_a_distinct_route_from_no_slash() {
+    let slash = route("distinct:slash").await;
+    let no_slash = route("distinct:no-slash").await;
+    assert_eq!((slash.method, slash.path), (Method::GET, "/distinct/"));
+    assert_eq!((no_slash.method, no_slash.path), (Method::GET, "/distinct"));
+}
+
+#[test]
+fn empty_controller_registers_no_routes() {
+    assert!(
+        inventory::iter::<RouteRegistrar>()
+            .into_iter()
+            .all(|reg| reg.path != "/empty")
+    );
+}
+
+#[tokio::test]
+async fn route_middleware_list_preserves_order_and_deduplicates() {
+    let r = route("standalone:multi-mw").await;
+    assert_eq!((r.method, r.path), (Method::GET, "/standalone-mw"));
+    assert_eq!(
+        r.middlewares,
+        [
+            MiddlewareKind::Cors,
+            MiddlewareKind::RateLimit(25),
+            MiddlewareKind::Logging,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn parameterized_middleware_above_route_is_relocated() {
+    let r = route("above:mw").await;
+    assert_eq!((r.method, r.path), (Method::GET, "/above-mw"));
+    assert_eq!(
+        r.middlewares,
+        [MiddlewareKind::Auth, MiddlewareKind::RateLimit(5)]
+    );
+}
+
+#[tokio::test]
+async fn controller_middleware_list_propagates_in_order() {
+    let r = route("mw:index").await;
+    assert_eq!((r.method, r.path), (Method::GET, "/mw"));
+    assert_eq!(
+        r.middlewares,
+        [
+            MiddlewareKind::Auth,
+            MiddlewareKind::Logging,
+            MiddlewareKind::RateLimit(100),
+            MiddlewareKind::Cors,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn controller_lists_merge_with_route_middleware_before_authorize() {
+    let r = route("mw:ordered").await;
+    assert_eq!((r.method, r.path), (Method::POST, "/mw/ordered"));
+    assert_eq!(
+        r.middlewares,
+        [
+            MiddlewareKind::Auth,
+            MiddlewareKind::Logging,
+            MiddlewareKind::RateLimit(100),
+            MiddlewareKind::Authorize,
+        ]
+    );
+    assert_eq!(r.permissions, [Permission::UserWrite]);
+}
+
+#[tokio::test]
+async fn public_route_opts_out_of_controller_middleware_list() {
+    let r = route("mw:public").await;
+    assert_eq!((r.method, r.path), (Method::PUT, "/mw/public"));
+    assert!(r.public);
+    assert!(r.middlewares.is_empty());
+    assert!(r.permissions.is_empty());
+}
+
+#[tokio::test]
+async fn fully_qualified_permission_paths_work_on_controller_and_route() {
+    let r = route("qualified:index").await;
+    assert_eq!((r.method, r.path), (Method::GET, "/qualified"));
+    assert_eq!(
+        r.middlewares,
+        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
+    );
+    assert_eq!(r.permissions, [Permission::UserRead]);
+
+    let r = route("qualified:fully").await;
+    assert_eq!((r.method, r.path), (Method::PUT, "/qualified/fully"));
+    assert_eq!(
+        r.permissions,
+        [Permission::UserRead, Permission::AdminAccess]
+    );
+
+    let r = route("qualified:standalone").await;
+    assert_eq!((r.method, r.path), (Method::GET, "/qualified-standalone"));
+    assert_eq!(r.permissions, [Permission::UserRead, Permission::UserWrite]);
+    assert_eq!(
+        r.middlewares,
+        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
+    );
+}
+
+#[tokio::test]
+async fn fully_qualified_and_short_permissions_deduplicate_by_variant() {
+    let r = route("qualified:mixed").await;
+    assert_eq!((r.method, r.path), (Method::POST, "/qualified/mixed"));
+    assert_eq!(
+        r.middlewares,
+        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
+    );
+    assert_eq!(r.permissions, [Permission::UserRead, Permission::UserWrite]);
 }

@@ -28,7 +28,7 @@ mod controller_ident_prefix {}
 #[uad_macros::validator(SomeValidator)]
 fn validator_missing_param(payload: u8) {}
 
-#[uad_macros::validator(SomeValidator, payload, extra)]
+#[uad_macros::validator(SomeValidator, payload extra)]
 fn validator_extra_tokens(payload: u8) {}
 
 fn main() {}

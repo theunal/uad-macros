@@ -30,6 +30,11 @@ proc-macro2 = "1.0.107"
 - **Compile-time guards.** Duplicate method + path pairs, `#[authorize]` without
   auth, extracting `CurrentUser` without auth, and `#[public]` combined with
   auth are rejected while compiling, not at runtime.
+- **Startup duplicate check.** The compiler sees one module at a time, so the
+  generated `method_router_fn` scans `inventory` entries when the router is
+  built. A route that matches another registration (same method and route
+  shape, in any module or controller) panics with both paths instead of
+  letting Axum fail with a generic message.
 - **Controllers without a boilerplate prefix.** `#[controller("/api/users")]`
   prefixes every route in the module and maps bare `#[get]` to the prefix
   itself.
@@ -57,7 +62,7 @@ handlers/users.rs
 server/src/routing.rs (startup)
         ├─ inventory::iter::<RouteRegistrar>()
         ├─ merge MethodRouters that share a path
-        └─ apply #[middleware(auth)] then #[authorize] unless public
+        └─ apply recorded #[middleware(...)] layers then #[authorize] unless public
         ▼
 Axum Router<Arc<AppState>>
 ```
@@ -74,9 +79,9 @@ directly below the owner instead of using a thread-local side channel.
 | `src/lib.rs` | Proc-macro entry points (`get`, `post`, …, `controller`, `middleware`, `authorize`, `public`, `validator`). |
 | `src/router/route.rs` | Route macro expansion: parse path, consume markers, validate, emit method router + `inventory` entry. |
 | `src/router/controller.rs` | Module-level prefixing, bare-route mapping, duplicate detection, controller middleware/authorize propagation. |
-| `src/router/common.rs` | Attribute helpers, `MiddlewareKind`, path normalization/joining/shape, marker relocation. |
-| `src/router/middleware.rs` | Validates `#[middleware(auth)]` and relocates it below its owner. |
-| `src/router/authorize.rs` | Parses `Permission::Variant` lists and relocates `#[authorize]` below its owner. |
+| `src/router/common.rs` | Attribute helpers, middleware list parsing, `MiddlewareKind`, path normalization/joining/shape, marker relocation. |
+| `src/router/middleware.rs` | Validates `#[middleware(...)]` lists and relocates the attribute below its owner. |
+| `src/router/authorize.rs` | Parses permission lists ending in `Permission::Variant` (short or fully qualified) and relocates `#[authorize]` below its owner. |
 | `src/validator/mod.rs` | `#[validator(Validator, param)]` expansion and parameter lookup. |
 | `src/tests/` | Route, head, validator and trybuild UI test sources (see [Tests](#tests)). |
 
@@ -154,11 +159,14 @@ What the macro emits (simplified):
 ```rust
 #[doc(hidden)]
 fn __route_method_router_search_users() -> axum::routing::MethodRouter<Arc<AppState>> {
+    // scans inventory::iter::<RouteRegistrar>() and panics when another
+    // registration has the same method and route shape
     axum::routing::get(search_users)
 }
 
 inventory::submit! {
     crate::routing::RouteRegistrar {
+        method: "GET",
         path: "/api/users",
         method_router_fn: __route_method_router_search_users,
         middlewares: &[
@@ -172,8 +180,9 @@ inventory::submit! {
 ```
 
 When permissions are present, a hidden `const _: () = { use Permission; … };`
-is also emitted so IDE "go to definition" on `Permission::UserRead` inside the
-attribute still lands on the enum.
+is also emitted that re-emits the original permission paths (short or fully
+qualified), so IDE "go to definition" inside the attribute still lands on the
+enum.
 
 ### `#[controller("/prefix")]`
 
@@ -196,6 +205,35 @@ pub mod oidc_identity_controller {
 }
 ```
 
+Nested inline modules:
+
+```rust
+#[controller("/api")]
+#[middleware(auth)]
+#[authorize(Permission::UserRead)]
+pub mod api_controller {
+    use super::*;
+
+    // GET /api/users: inherits auth and UserRead.
+    pub mod users {
+        use super::*;
+
+        #[get]
+        pub async fn list(/* … */) { /* … */ }
+    }
+
+    // POST /api/posts: combined prefix, inherits auth and UserRead.
+    #[controller("/posts")]
+    pub mod posts {
+        use super::*;
+
+        #[post]
+        #[skip_authorize]
+        pub async fn create(/* … */) { /* … */ }
+    }
+}
+```
+
 What it does:
 
 1. **Prefixes paths.** `#[get("/{id}")]` inside `#[controller("/users")]` becomes
@@ -214,39 +252,80 @@ What it does:
    and de-duplicated by variant.
 4. **Requires auth for controller-level `#[authorize]`** — rejected once at the
    controller attribute even if the module has many routes.
+5. **Descends into nested inline modules.** A plain `mod users { … }` inside
+   `#[controller("/api")]` adds its name to the prefix (`GET /api/users`),
+   inherits the controller middleware and permissions, and takes part in the
+   same duplicate detection. A nested `#[controller("/posts")]` module gets
+   the combined prefix (`/api/posts`) and inherits the outer controller's
+   middleware and permissions as controller-level rules; it then expands on
+   its own (its routes still see `#[public]` and `#[skip_authorize]`).
+   Modules nested three or more levels deep, and mixings of plain and
+   controller modules, work the same way.
 
 Functions without a route macro are left untouched, so helper functions can
 live next to the handlers.
 
-### `#[middleware(auth)]`
+### `#[middleware(...)]`
 
-Declares the auth layer. Accepted names are `auth` and `auth_middleware`; any
-other name is a compile error listing the supported value.
+Declares one or more layers as a comma-separated list. Each entry is a bare
+name or, for parameterized middleware, `name(arguments)`:
 
-- On a route: applied to that route.
-- On a `#[controller]` module: applies to every route in the module, except
-  routes marked `#[public]`.
+```rust
+#[middleware(auth, logging, rate_limit(100), cors)]
+```
+
+Supported entries:
+
+| Entry | Registered as | Arguments |
+|---|---|---|
+| `auth` / `auth_middleware` | `MiddlewareKind::Auth` | none |
+| `logging` | `MiddlewareKind::Logging` | none |
+| `rate_limit(N)` | `MiddlewareKind::RateLimit(N)` | one `u32` integer |
+| `cors` | `MiddlewareKind::Cors` | none |
+
+- Order is preserved as written; identical entries are de-duplicated keeping
+  the first occurrence.
+- `rate_limit` requires a single integer argument (`rate_limit(0)` is
+  accepted); giving arguments to `auth`, `logging` or `cors` is a compile
+  error.
+- Any other name is a compile error listing the supported entries.
+- On a route: applied to that route. On a `#[controller]` module: applies to
+  every non-`#[public]` route; controller entries are emitted first and the
+  route macro drops duplicates from the route-level list.
 - It can be written above or below the route/controller macro; above, it
   relocates itself below the owner.
-- Declaring it twice (controller + route) is harmless; middleware kinds are
-  de-duplicated.
-
-`auth` is currently the only supported middleware kind. `#[authorize]` is not
-written as a middleware by hand — the macro adds `MiddlewareKind::Authorize`
-when permissions are present.
+- A trailing comma after the last entry is accepted.
+- `#[authorize]` is not written as a middleware by hand - the macro adds
+  `MiddlewareKind::Authorize` after the explicit middleware when permissions
+  are present. The server applies layers so `Auth` runs before `Authorize`.
 
 ### `#[authorize(Permission::UserRead, Permission::UserWrite)]`
 
-One or more `Permission::Variant` paths, comma-separated. Invalid paths (not
-exactly two segments, first segment not `Permission`) are compile errors.
+One or more permission paths, comma-separated. Each path must end in
+`Permission::Variant`; a module prefix is optional, so both of these work:
+
+```rust
+#[authorize(Permission::UserRead)]
+#[authorize(crate::domain::permission::Permission::UserRead)]
+```
+
+The handler no longer needs a `use` for `Permission`; a path with fewer than
+two segments, a different penultimate segment (e.g. `Role::Admin`), or extra
+segments after the variant is a compile error.
 
 - Route-level permissions are added after controller-level ones.
-- Duplicate variants are removed; order of first appearance is kept.
+- Duplicate variants are removed across short and fully qualified spellings;
+  order of first appearance is kept.
+- Registration always emits the canonical
+  `crate::domain::permission::Permission::Variant` path; the original paths
+  are kept in a hidden navigation anchor so IDE "go to definition" works for
+  fully qualified paths too.
 - The macro adds `MiddlewareKind::Authorize` automatically; the router runs auth
   first (it inserts `CurrentUser`) and authorize second.
 - `#[authorize]` with no per-route auth is only valid if the controller supplies
   `#[middleware(auth)]`. This is checked for the route and for the controller.
-- `#[public]` routes opt out of controller-level permissions as well.
+- `#[public]` and `#[skip_authorize]` routes opt out of controller-level
+  permissions as well; `#[skip_authorize]` still keeps controller middleware.
 
 ### `#[public]`
 
@@ -260,9 +339,58 @@ session: login, refresh, health checks, identity-provider callbacks.
 - It cannot be combined with explicit `#[middleware(auth)]` on the same route.
 - It is not valid on a module; only on a route handler.
 
-### `#[validator(ValidatorPath, param_name)]`
+### `#[skip_authorize]`
 
-Injects a validation call at the top of the function body:
+A bare marker (no arguments) for a route that must not inherit the
+controller-level `#[authorize(...)]` permissions:
+
+```rust
+#[controller("/admin")]
+#[authorize(Permission::AdminAccess)]
+#[middleware(auth)]
+mod admin_controller {
+    use super::*;
+
+    // Admin-only: inherits AdminAccess.
+    #[get("dashboard")]
+    pub async fn dashboard(/* … */) { /* … */ }
+
+    // Any signed-in user: keeps auth, drops AdminAccess.
+    #[get("profile")]
+    #[skip_authorize]
+    pub async fn profile(/* … */) { /* … */ }
+
+    // Drops AdminAccess but keeps its own route-level permission.
+    #[get("audit")]
+    #[skip_authorize]
+    #[authorize(Permission::UserRead)]
+    pub async fn audit(/* … */) { /* … */ }
+}
+```
+
+- Controller-level `#[middleware(...)]` (including `auth`) is still applied,
+  so the route keeps the `CurrentUser` extension.
+- Route-level `#[authorize(...)]` is unaffected and still requires auth.
+- It can be written above or below the route macro; above, it relocates
+  itself below the owner.
+- Valid only on a route handler inside a `#[controller]` module. On a
+  standalone route, on a module, or with arguments it is a compile error.
+- `#[public]` already opts out of controller permissions and middleware; do
+  not use both unless you also want the route public.
+
+### `#[validator(...)]`
+
+Injects validation calls at the top of the function body. Accepted forms:
+
+| Form | Meaning |
+|---|---|
+| `#[validator(V, p)]` | One validator on one parameter. |
+| `#[validator(V, a, b)]` | One validator on several parameters, checked in the order written. |
+| `#[validator((V, a), (W, b))]` | Several checks in one attribute; each check is parenthesized and may list several parameters: `#[validator((V, a, b), (W, c))]`. |
+| `#[validator(V, a, (W, b))]` | First check bare, further checks parenthesized. |
+
+Stacking several `#[validator(...)]` attributes on one function also works;
+they run top to bottom, before the body. Trailing commas are accepted.
 
 ```rust
 #[post]
@@ -292,14 +420,31 @@ pub async fn create_user(/* … */) -> AppResult<Json<String>> {
 }
 ```
 
+One validator on two parameters, and two validators in one attribute:
+
+```rust
+#[validator(CreateUserBodyValidator, body, profile)]
+#[validator((CreateUserBodyValidator, body), (NoBlockedNameValidator, body))]
+pub async fn create_user(/* … */) { /* … */ }
+```
+
+expands to one `if let Err(e) = validate_entity(&Validator, &param) { return Into::into(e); }`
+block per check, in order; the first failure returns.
+
+The error is converted with `::core::convert::Into::into(e)`, so the
+handler's return type must implement `From<ValidationError>` (in the server
+this is `AppError`); a handler can use its own error type without a custom
+macro option.
+
 - The parameter must be a named binding. Destructured extractors such as
   `Json(body): Json<CreateUserBody>` are supported (the pattern is walked
   recursively); a typo is reported with the function's available parameter
-  names.
-- A trailing comma after the parameter name is accepted.
+  names. Every listed parameter is checked, so a typo in any check fails
+  compilation.
 - Works on `async` and `sync` functions.
-- The handler's return type must implement `From<ValidationError>` (in the
-  server this is `AppError`).
+- Validators are synchronous: `validate_entity` and the `Validator` trait
+  are sync, so an `async` validator cannot be awaited here. Run async checks
+  inside the handler body after the sync validation.
 
 ## Path normalization and conflict rules
 
@@ -320,6 +465,14 @@ Conflict detection uses `route_shape`, which erases parameter names and syntax:
 literal brace segment, not a parameter. `/users` and `/users/` are different
 routes.
 
+`#[controller]` compares routes at compile time inside one controller (and
+its plain nested inline modules). Routes in different modules or controllers
+cannot be compared at compile time; each generated `method_router_fn` runs the
+same shape comparison over every `inventory::iter::<RouteRegistrar>()` entry
+when the server builds the router, and panics with both paths when two
+registrations share a method and shape. Only registrations compiled into the
+binary are checked, so `#[cfg]`-gated variants are compared as built.
+
 ## Contract with the server crate
 
 Because the macros emit paths rooted at `crate`, the consuming crate must
@@ -327,17 +480,19 @@ provide:
 
 | Item | Used for |
 |---|---|
-| `crate::routing::RouteRegistrar` | The `inventory` entry (`path`, `method_router_fn`, `middlewares`, `required_permissions`, `public`). |
-| `inventory::collect!(RouteRegistrar)` | Collection point in `server/src/routing.rs`. |
-| `crate::routing::MiddlewareKind::{Auth, Authorize}` | Middleware list in the registration. |
+| `crate::routing::RouteRegistrar` | The `inventory` entry (`method`, `path`, `method_router_fn`, `middlewares`, `required_permissions`, `public`). `method` is the uppercase HTTP method string (e.g. `"GET"`). |
+| `inventory::collect!(RouteRegistrar)` | Collection point in `server/src/routing.rs`. The generated `method_router_fn` also iterates it through the `inventory` crate, which must stay a dependency of the consuming crate. |
+| `crate::routing::MiddlewareKind::{Auth, Authorize, Logging, RateLimit(u32), Cors}` | Middleware list in the registration; `RateLimit` carries its configured limit. |
 | `crate::state::AppState` | `MethodRouter<Arc<AppState>>` return type. |
-| `crate::domain::permission::Permission` | `#[authorize(Permission::…)]` variants. |
+| `crate::domain::permission::Permission` | `#[authorize(...)]` variants; short (`Permission::Variant`) and module-prefixed paths are both accepted. |
 | `crate::validation_rules::{validate_entity, Validator}` and `ValidationError` | `#[validator]` injection. |
 
 `server/src/routing.rs` iterates the registrations, merges entries that share a
-path, and applies layers in reverse declaration order so `Auth` runs before
-`Authorize` (auth inserts the `CurrentUser` extension the permission check
-reads). Public registrations bypass that block entirely.
+path, and applies layers in reverse declaration order so the first registered
+layer runs first (in particular `Auth` runs before `Authorize`, since auth
+inserts the `CurrentUser` extension the permission check reads). It must add
+layer arms for `Logging`, `RateLimit(limit)` and `Cors`. Public registrations
+bypass the middleware block entirely.
 
 ### Compile-time diagnostics
 
@@ -346,34 +501,49 @@ The macros reject, among others:
 - two route macros on one handler;
 - duplicate method + path pairs in a controller (including two bare routes);
 - `#[controller]` on a non-inline module;
-- `#[middleware]` with an unknown name, or on something that is not a route or
-  controller;
-- `#[authorize]` with no permissions, or with paths that are not
+- `#[middleware]` with an empty or malformed list, an unknown name, invalid
+  `rate_limit` arguments, arguments on a no-argument kind, or on something
+  that is not a route or controller;
+- `#[authorize]` with no permissions, or with paths that do not end in
   `Permission::Variant`;
 - `#[authorize]` without auth (on the route or its controller);
 - handlers that extract `CurrentUser` without auth;
 - `#[public]` with arguments, on a module, or together with
   `#[middleware(auth)]`;
-- `#[validator]` naming a parameter that does not exist.
+- `#[skip_authorize]` with arguments, on a module, or on a route outside a
+  `#[controller]`;
+- `#[validator]` with malformed arguments or naming a parameter that does
+  not exist.
 
 ## Tests
 
 `cargo test` runs every suite; the integration targets are declared in
 `Cargo.toml` (`[[test]]`), so `cargo test --all-targets` and
-`cargo clippy --all-targets` cover them too.
+`cargo clippy --all-targets` cover them too. `cargo test --lib --test routes --test
+head --test validator --test conflicts` is the set CI runs on stable.
 
 | Suite | Tests | What it covers |
 |---|---|---|
-| `src/router/common.rs` (unit) | 8 | Path normalization/joining, route-shape conflict rules, attribute detection and middleware-kind parsing. |
-| `src/tests/routes.rs` | 20 | Full expansion against a stand-in `AppState`/`RouteRegistrar`: controller prefixes, middleware/authorize propagation, public opt-out, deduplication, cfg-gated duplicates, GET/POST/PUT/DELETE/PATCH/OPTIONS routing. |
-| `src/tests/head.rs` | 2 | `#[head]` routes answer `HEAD` requests and carry their middleware/permissions. |
-| `src/tests/validator.rs` | 4 | `#[validator]` injection on sync/async functions and destructured parameters, including a trailing comma. |
-| `src/tests/ui.rs` | 13 fixtures | Trybuild compile-fail snapshots for the diagnostics above. |
+| `src/router/common.rs`, `src/router/authorize.rs`, `src/validator/mod.rs` (unit) | 31 | Path normalization/joining, route-shape conflict rules, attribute detection and marker relocation, middleware list/kind parsing/emission (including parameters), short and fully qualified permission path parsing, validator argument parsing (single/multiple parameters, grouped checks, malformed input), binding walk and parameter diagnostics. |
+| `src/tests/routes.rs` | 35 | Full expansion against a stand-in `AppState`/`RouteRegistrar`: controller prefixes and normalization, middleware/authorize propagation, middleware lists and parameterized entries, multiple controller attributes, public opt-out, deduplication, cfg-gated duplicates, trailing-slash distinction, short/fully qualified permission paths and cross-spelling deduplication, registered `method` metadata, GET/POST/PUT/DELETE/PATCH/OPTIONS routing. |
+| `src/tests/head.rs` | 3 | `#[head]` routes answer `HEAD` requests through the shared router, reject other methods, carry their middleware/permissions and record `method = "HEAD"`. |
+| `src/tests/conflicts.rs` | 2 | Duplicate routes in different modules and in different controllers panic when the method router is built, with both paths, the conflict count and the current handler in the message. |
+| `src/tests/validator.rs` | 16 | `#[validator]` injection on sync/async functions, destructured/struct/tuple/slice/paren/subpattern/reference parameters, trailing comma, several parameters per validator, several validators in one attribute (order and error), parenthesized first check, stacked attributes, route macro combination and generic validator paths. |
+| `src/tests/ui.rs` | 25 fixtures | Trybuild compile-fail snapshots for the diagnostics above. |
 
 The `include!("support/app.rs")` resolves relative to the test source file, so
 keep `src/tests/support/app.rs` next to `routes.rs`/`head.rs`/`validator.rs`; the
 included items become crate-root items in the test binary, which is what the
 generated `crate::routing::…` paths expect.
+
+The stand-in also exposes `crate::build_router()`, which mirrors
+`server/src/routing.rs` at startup: it calls every `method_router_fn`, applies
+the recorded middlewares in reverse declaration order (`Auth` inserts the
+`CurrentUser` extension, `Authorize` answers `403` without it, `Logging`,
+`RateLimit` and `Cors` pass through, `public` routes skip the block), merges
+method routers that share a path, and attaches `AppState`. The route and HEAD
+suites send their requests through this router, so method routing, path
+merging, layer order and the public bypass are all exercised end to end.
 
 `src/tests/ui.rs` compiles every fixture in `src/tests/ui/*.rs` and compares the
 compiler output with the adjacent `.stderr` file. After an intentional change to
@@ -385,7 +555,7 @@ TRYBUILD=overwrite cargo test --test ui
 
 Compiler diagnostics are toolchain-specific, so CI runs the UI target on the
 pinned Rust 1.99.1 toolchain it was generated with, while the other suites run on
-stable. A release requires all four suites to pass.
+stable. A release requires all suites to pass.
 
 ## Releasing
 
@@ -424,28 +594,43 @@ check against Rust 1.99.1.
 3. Nothing else: the route macro emits `axum::routing::trace(...)`, and the
    server's `routing.rs` already consumes the registration.
 
-**A new middleware kind** (e.g. rate limiting):
+**A new middleware kind** (e.g. `metrics`):
 
-1. Add a variant to `MiddlewareKind` in `src/router/common.rs`, plus its
-   `from_path` names and `to_tokens` arm.
+1. Add a variant to `MiddlewareKind` in `src/router/common.rs` (with a payload
+   such as `u32` if it takes arguments), handle it in `from_path` /
+   `middleware_kind_from_meta`, and add its `to_tokens` and `to_attr_tokens`
+   arms.
 2. Add the same variant to `crate::routing::MiddlewareKind` in the server and a
    layer arm in `server/src/routing.rs`.
-3. Existing `#[middleware(rate_limit)]` uses will then expand without further
-   macro changes.
+3. If the kind takes arguments, extend `middleware_kind_from_meta` to parse and
+   validate them. Existing `#[middleware(metrics)]` or
+   `#[middleware(metrics(100))]` uses then expand without further route or
+   controller changes.
 
 ## Limitations
 
-- `#[controller]` only accepts an inline module, not `mod name;`.
-- Only the `auth` middleware is supported; everything else is a compile error.
+- `#[controller]` only accepts an inline module, not `mod name;`. Plain
+  submodules declared as `mod name;` (external files) inside a controller are
+  ignored: their paths are not prefixed and they do not inherit controller
+  rules.
+- A plain nested inline module inherits the controller rules as they are; it
+  cannot carry its own `#[middleware]` or `#[authorize]` (write those on the
+  route, or make the nested module its own `#[controller]`).
+- Duplicate detection covers the controller and its plain nested inline
+  modules. Routes of a nested `#[controller]` module are checked by that inner
+  controller, so a conflict between an outer route and an inner controller
+  route is not detected at compile time.
+- Middleware names and arguments are validated at compile time: only `auth`
+  (or `auth_middleware`), `logging`, `rate_limit(N)` and `cors` are known, and
+  `rate_limit` takes a single `u32` argument.
 - Route paths must be string literals or absent; a non-literal is left for the
   route macro to report.
 - Controller-level `#[public]` is not a concept; public is a per-route marker.
-- Controller-level `#[authorize]` is applied to every non-public route, so a
-  controller whose routes need different permissions should keep `#[authorize]`
-  at route level (or split the controller).
-- The `RouteRegistrar` stores no HTTP method; the method lives in the generated
-  `MethodRouter`. Tests that need the method probe the router with real requests
-  (see `src/tests/routes.rs`).
+- Controller-level `#[authorize]` is applied to every route that is not
+  `#[public]` and not `#[skip_authorize]`. A route that needs no permission
+  from the controller uses `#[skip_authorize]`; a route that needs different
+  permissions keeps `#[authorize]` at route level (or the controller splits
+  them).
 
 ## License
 

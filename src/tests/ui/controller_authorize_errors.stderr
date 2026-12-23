@@ -10,7 +10,7 @@ error: authorize expects one or more Permission variants: #[authorize(Permission
 14 | #[uad_macros::authorize()]
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: authorize expects Permission::Variant paths, e.g. #[authorize(Permission::ServerRead)]
+error: authorize expects paths ending in Permission::Variant, e.g. #[authorize(Permission::ServerRead)] or #[authorize(crate::domain::permission::Permission::ServerRead)]
   --> src/tests/ui/controller_authorize_errors.rs:24:25
    |
 24 | #[uad_macros::authorize(Role::Admin)]

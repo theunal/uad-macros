@@ -1,0 +1,19 @@
+error: expected #[validator(ValidatorPath, param_name)]: invalid validator path
+ --> src/tests/ui/validator_invalid_arguments.rs:5:25
+  |
+5 | #[uad_macros::validator(42, body)]
+  |                         ^^
+
+error: expected #[validator(ValidatorPath, param_name)]: invalid parameter name
+ --> src/tests/ui/validator_invalid_arguments.rs:8:40
+  |
+8 | #[uad_macros::validator(SomeValidator, 42)]
+  |                                        ^^
+
+error: expected #[validator(ValidatorPath, param_name)]: invalid validator path
+  --> src/tests/ui/validator_invalid_arguments.rs:11:1
+   |
+11 | #[uad_macros::validator]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the attribute macro `uad_macros::validator` (in Nightly builds, run with -Z macro-backtrace for more info)

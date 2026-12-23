@@ -1,0 +1,13 @@
+error: middleware expects a comma-separated list of middleware names, e.g. #[middleware(auth, rate_limit(100))]
+ --> src/tests/ui/middleware_invalid_arguments.rs:4:1
+  |
+4 | #[uad_macros::middleware]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the attribute macro `uad_macros::middleware` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: middleware expects a comma-separated list of middleware names, e.g. #[middleware(auth, rate_limit(100))]
+ --> src/tests/ui/middleware_invalid_arguments.rs:8:31
+  |
+8 | #[uad_macros::middleware(auth auth)]
+  |                               ^^^^

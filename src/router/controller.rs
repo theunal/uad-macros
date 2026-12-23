@@ -3,12 +3,12 @@ use std::collections::HashMap;
 use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::quote;
-use syn::{Attribute, ItemMod, LitStr};
+use syn::{Attribute, ItemFn, ItemMod, LitStr};
 
-use super::authorize::parse_permission_paths;
+use super::authorize::{parse_permission_paths, permission_variant};
 use super::common::{
     MiddlewareKind, attr_name, attr_name_is, has_attr, is_route_attr, join_paths,
-    normalize_route_path, route_shape,
+    normalize_route_path, parse_middleware_attr, route_shape,
 };
 
 /// `#[controller("/users")]` on an inline module:
@@ -16,7 +16,11 @@ use super::common::{
 /// - maps bare route macros (`#[get]`) to the prefix itself,
 /// - rejects duplicate method + path pairs (including two bare `#[get]`s),
 /// - applies controller-level `#[middleware(...)]` and `#[authorize(...)]` to
-///   every route that isn't `#[public]`.
+///   every route that isn't `#[public]`,
+/// - descends into nested inline modules (a plain `mod users { .. }` adds its
+///   name to the prefix) and into nested `#[controller]` modules (whose prefix
+///   is joined with this controller's prefix and which inherit this
+///   controller's middleware and permissions).
 pub fn controller_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
     match expand(attr, item) {
         Ok(ts) => ts.into(),
@@ -27,6 +31,29 @@ pub fn controller_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
 struct SeenRoute {
     fn_name: String,
     bare: bool,
+}
+
+/// Shared across every nesting level of one controller, so conflicts between
+/// routes of different nested modules are found too.
+struct Ctx {
+    seen: HashMap<(String, String), Vec<(String, SeenRoute)>>,
+    errors: Option<syn::Error>,
+}
+
+impl Ctx {
+    fn new() -> Self {
+        Self {
+            seen: HashMap::new(),
+            errors: None,
+        }
+    }
+
+    fn push_error(&mut self, e: syn::Error) {
+        match &mut self.errors {
+            Some(existing) => existing.combine(e),
+            None => self.errors = Some(e),
+        }
+    }
 }
 
 fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<proc_macro2::TokenStream> {
@@ -46,16 +73,16 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<proc_macro2::Toke
 
     let mut item_mod: ItemMod = syn::parse(item)?;
 
-    let mut controller_middlewares: Vec<(MiddlewareKind, syn::Path)> = Vec::new();
+    let mut controller_middlewares: Vec<MiddlewareKind> = Vec::new();
     let mut controller_permissions: Vec<syn::Path> = Vec::new();
     let mut first_authorize_attr: Option<Attribute> = None;
     let mut kept_mod_attrs: Vec<Attribute> = Vec::new();
     for a in item_mod.attrs.drain(..) {
         if attr_name_is(&a, "middleware") {
-            let p: syn::Path = a.parse_args()?;
-            let kind = MiddlewareKind::from_path(&p)?;
-            if !controller_middlewares.iter().any(|(k, _)| *k == kind) {
-                controller_middlewares.push((kind, p));
+            for kind in parse_middleware_attr(&a)? {
+                if !controller_middlewares.contains(&kind) {
+                    controller_middlewares.push(kind);
+                }
             }
         } else if attr_name_is(&a, "authorize") {
             let tokens = match &a.meta {
@@ -71,10 +98,10 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<proc_macro2::Toke
                 }
             })?;
             for p in paths {
-                let variant = &p.segments[1].ident;
+                let variant = permission_variant(&p);
                 if !controller_permissions
                     .iter()
-                    .any(|q| q.segments[1].ident == *variant)
+                    .any(|q| permission_variant(q) == variant)
                 {
                     controller_permissions.push(p);
                 }
@@ -89,9 +116,7 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<proc_macro2::Toke
     // Checked here rather than per route so the error points at the
     // controller attribute once instead of at every handler.
     if let Some(authorize_attr) = &first_authorize_attr
-        && !controller_middlewares
-            .iter()
-            .any(|(k, _)| *k == MiddlewareKind::Auth)
+        && !controller_middlewares.contains(&MiddlewareKind::Auth)
     {
         return Err(syn::Error::new_spanned(
             authorize_attr,
@@ -108,127 +133,237 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<proc_macro2::Toke
         ));
     };
 
-    // (method, route shape) -> every definition seen so far with its cfg set.
-    let mut seen: HashMap<(String, String), Vec<(String, SeenRoute)>> = HashMap::new();
-    let mut errors: Option<syn::Error> = None;
-    let mut push_error = |e: syn::Error| match &mut errors {
-        Some(existing) => existing.combine(e),
-        None => errors = Some(e),
-    };
+    let mut ctx = Ctx::new();
+    process_items(
+        content,
+        &prefix,
+        &controller_middlewares,
+        &controller_permissions,
+        &mut ctx,
+    );
 
+    if let Some(e) = ctx.errors {
+        return Err(e);
+    }
+
+    Ok(quote! { #item_mod })
+}
+
+fn process_items(
+    content: &mut [syn::Item],
+    prefix: &str,
+    controller_middlewares: &[MiddlewareKind],
+    controller_permissions: &[syn::Path],
+    ctx: &mut Ctx,
+) {
     for item in content.iter_mut() {
-        let syn::Item::Fn(func) = item else { continue };
-        let fn_name = func.sig.ident.to_string();
-        let is_public = has_attr(&func.attrs, "public");
-        // `#[cfg]` is not evaluated before an outer attribute macro runs, so
-        // cfg-gated handlers are visible here. Two definitions conflict when
-        // either one is unconditional (it exists in every build) or both have
-        // the same cfg set; differently gated variants such as
-        // `#[cfg(a)]` / `#[cfg(not(a))]` are allowed.
-        let cfg_key = func
-            .attrs
-            .iter()
-            .filter(|a| a.path().is_ident("cfg"))
-            .map(|a| quote!(#a).to_string())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let mut route_idx: Option<usize> = None;
-
-        for (idx, a) in func.attrs.iter_mut().enumerate() {
-            if !is_route_attr(a) {
-                continue;
-            }
-            route_idx.get_or_insert(idx);
-            let method = attr_name(a).unwrap_or_default();
-
-            let (raw_path, bare, lit_span) = match &a.meta {
-                syn::Meta::Path(_) => (String::new(), true, Span::call_site()),
-                syn::Meta::List(ml) if ml.tokens.is_empty() => {
-                    (String::new(), true, Span::call_site())
-                }
-                syn::Meta::List(ml) => match syn::parse2::<LitStr>(ml.tokens.clone()) {
-                    Ok(lit) => (lit.value(), false, lit.span()),
-                    // Leave it untouched; the route macro reports the error.
-                    Err(_) => continue,
-                },
-                syn::Meta::NameValue(_) => continue,
-            };
-
-            let full_path = join_paths(&prefix, &raw_path);
-            let key = (method.clone(), route_shape(&full_path));
-            let entries = seen.entry(key).or_default();
-            let conflict = entries
-                .iter()
-                .find(|(other_cfg, _)| {
-                    other_cfg.is_empty() || cfg_key.is_empty() || *other_cfg == cfg_key
-                })
-                .map(|(_, prev)| prev);
-
-            if let Some(prev) = conflict {
-                let msg = if bare && prev.bare {
-                    format!(
-                        "only one bare #[{method}] is allowed per controller: `{}` already uses it",
-                        prev.fn_name
-                    )
-                } else {
-                    format!(
-                        "duplicate route {} {full_path}: already defined by `{}`",
-                        method.to_uppercase(),
-                        prev.fn_name
-                    )
-                };
-                push_error(syn::Error::new_spanned(&*a, msg));
-            } else {
-                entries.push((
-                    cfg_key.clone(),
-                    SeenRoute {
-                        fn_name: fn_name.clone(),
-                        bare,
-                    },
-                ));
-            }
-
-            let new_lit = LitStr::new(&full_path, lit_span);
-            let path = a.path().clone();
-            *a = syn::parse_quote!(#[#path(#new_lit)]);
+        match item {
+            syn::Item::Fn(func) => process_fn(
+                func,
+                prefix,
+                controller_middlewares,
+                controller_permissions,
+                ctx,
+            ),
+            syn::Item::Mod(sub) => process_submodule(
+                sub,
+                prefix,
+                controller_middlewares,
+                controller_permissions,
+                ctx,
+            ),
+            _ => {}
         }
+    }
+}
 
-        // Controller-level middleware goes directly below the route macro so
-        // the route macro consumes it. `#[public]` routes opt out.
-        let Some(route_idx) = route_idx else { continue };
-        if is_public {
+/// Raw prefix argument of a `#[controller]` attribute, `""` for the bare form.
+/// `None` means the argument is malformed; the inner controller reports it.
+fn controller_attr_path(attr: &Attribute) -> Option<String> {
+    match &attr.meta {
+        syn::Meta::Path(_) => Some(String::new()),
+        syn::Meta::List(ml) if ml.tokens.is_empty() => Some(String::new()),
+        syn::Meta::List(ml) => syn::parse2::<LitStr>(ml.tokens.clone())
+            .ok()
+            .map(|lit| lit.value()),
+        syn::Meta::NameValue(_) => None,
+    }
+}
+
+fn process_submodule(
+    sub: &mut ItemMod,
+    prefix: &str,
+    controller_middlewares: &[MiddlewareKind],
+    controller_permissions: &[syn::Path],
+    ctx: &mut Ctx,
+) {
+    if sub.content.is_none() {
+        return;
+    }
+
+    // A nested `#[controller]` expands on its own afterwards. Give it the
+    // combined prefix and this controller's rules so its routes inherit both.
+    if let Some(idx) = sub.attrs.iter().position(|a| attr_name_is(a, "controller")) {
+        let Some(inner_path) = controller_attr_path(&sub.attrs[idx]) else {
+            return;
+        };
+        let combined = join_paths(prefix, &inner_path);
+        let path = sub.attrs[idx].path().clone();
+        let lit = LitStr::new(&combined, Span::call_site());
+        sub.attrs[idx] = syn::parse_quote!(#[#path(#lit)]);
+
+        let mut insert_at = idx + 1;
+        for kind in controller_middlewares {
+            let marker = kind.to_attr_tokens();
+            sub.attrs
+                .insert(insert_at, syn::parse_quote!(#[middleware(#marker)]));
+            insert_at += 1;
+        }
+        if !controller_permissions.is_empty() {
+            let perms = controller_permissions;
+            sub.attrs
+                .insert(insert_at, syn::parse_quote!(#[authorize(#(#perms),*)]));
+        }
+        return;
+    }
+
+    // A plain inline module contributes its name to the prefix and inherits
+    // the controller rules directly.
+    let combined = join_paths(prefix, &sub.ident.to_string());
+    if let Some((_, nested)) = &mut sub.content {
+        process_items(
+            nested,
+            &combined,
+            controller_middlewares,
+            controller_permissions,
+            ctx,
+        );
+    }
+}
+
+fn process_fn(
+    func: &mut ItemFn,
+    prefix: &str,
+    controller_middlewares: &[MiddlewareKind],
+    controller_permissions: &[syn::Path],
+    ctx: &mut Ctx,
+) {
+    let fn_name = func.sig.ident.to_string();
+    let is_public = has_attr(&func.attrs, "public");
+    // `#[cfg]` is not evaluated before an outer attribute macro runs, so
+    // cfg-gated handlers are visible here. Two definitions conflict when
+    // either one is unconditional (it exists in every build) or both have
+    // the same cfg set; differently gated variants such as
+    // `#[cfg(a)]` / `#[cfg(not(a))]` are allowed.
+    let cfg_key = func
+        .attrs
+        .iter()
+        .filter(|a| a.path().is_ident("cfg"))
+        .map(|a| quote!(#a).to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut route_idx: Option<usize> = None;
+
+    for (idx, a) in func.attrs.iter_mut().enumerate() {
+        if !is_route_attr(a) {
             continue;
         }
-        let mut insert_at = route_idx + 1;
-        for (kind, path) in &controller_middlewares {
-            let already = func.attrs.iter().any(|a| {
-                attr_name_is(a, "middleware")
-                    && a.parse_args::<syn::Path>()
-                        .ok()
-                        .and_then(|p| MiddlewareKind::from_path(&p).ok())
-                        == Some(*kind)
-            });
-            if already {
-                continue;
+        route_idx.get_or_insert(idx);
+        let method = attr_name(a).unwrap_or_default();
+
+        let (raw_path, bare, lit_span) = match &a.meta {
+            syn::Meta::Path(_) => (String::new(), true, Span::call_site()),
+            syn::Meta::List(ml) if ml.tokens.is_empty() => (String::new(), true, Span::call_site()),
+            syn::Meta::List(ml) => match syn::parse2::<LitStr>(ml.tokens.clone()) {
+                Ok(lit) => (lit.value(), false, lit.span()),
+                // Leave it untouched; the route macro reports the error.
+                Err(_) => continue,
+            },
+            syn::Meta::NameValue(_) => continue,
+        };
+
+        let full_path = join_paths(prefix, &raw_path);
+        let key = (method.clone(), route_shape(&full_path));
+        let entries = ctx.seen.entry(key).or_default();
+        let conflict = entries
+            .iter()
+            .find(|(other_cfg, _)| {
+                other_cfg.is_empty() || cfg_key.is_empty() || *other_cfg == cfg_key
+            })
+            .map(|(_, prev)| prev);
+
+        if let Some(prev) = conflict {
+            let msg = if bare && prev.bare {
+                format!(
+                    "only one bare #[{method}] is allowed per controller: `{}` already uses it",
+                    prev.fn_name
+                )
+            } else {
+                format!(
+                    "duplicate route {} {full_path}: already defined by `{}`",
+                    method.to_uppercase(),
+                    prev.fn_name
+                )
+            };
+            ctx.push_error(syn::Error::new_spanned(&*a, msg));
+        } else {
+            entries.push((
+                cfg_key.clone(),
+                SeenRoute {
+                    fn_name: fn_name.clone(),
+                    bare,
+                },
+            ));
+        }
+
+        let new_lit = LitStr::new(&full_path, lit_span);
+        let path = a.path().clone();
+        *a = syn::parse_quote!(#[#path(#new_lit)]);
+    }
+
+    // Controller-level middleware goes directly below the route macro so
+    // the route macro consumes it. `#[public]` routes opt out of
+    // everything; `#[skip_authorize]` routes opt out of controller-level
+    // permissions only and keep the controller middleware.
+    let Some(route_idx) = route_idx else { return };
+
+    let skip_authorize = func
+        .attrs
+        .iter()
+        .filter(|a| attr_name_is(a, "skip_authorize"))
+        .any(|a| {
+            if matches!(a.meta, syn::Meta::Path(_)) {
+                true
+            } else {
+                ctx.push_error(syn::Error::new_spanned(
+                    a,
+                    "#[skip_authorize] takes no arguments",
+                ));
+                false
             }
-            let path = path.clone();
+        });
+
+    if !is_public {
+        let mut insert_at = route_idx + 1;
+        // Always emit controller middleware first; the route macro removes
+        // duplicates while keeping the first occurrence, so controller entries
+        // keep their declaration order ahead of route-specific extras.
+        for kind in controller_middlewares {
+            let marker = kind.to_attr_tokens();
             func.attrs
-                .insert(insert_at, syn::parse_quote!(#[middleware(#path)]));
+                .insert(insert_at, syn::parse_quote!(#[middleware(#marker)]));
             insert_at += 1;
         }
         // The route macro merges these with route-level permissions and
         // removes duplicates. Original spans are kept so an unknown variant
         // is reported on the controller attribute.
-        if !controller_permissions.is_empty() {
-            let perms = &controller_permissions;
+        if !controller_permissions.is_empty() && !skip_authorize {
+            let perms = controller_permissions;
             func.attrs
                 .insert(insert_at, syn::parse_quote!(#[authorize(#(#perms),*)]));
         }
     }
 
-    if let Some(e) = errors {
-        return Err(e);
-    }
-
-    Ok(quote! { #item_mod })
+    // Consumed here so the route macro never sees it.
+    func.attrs.retain(|a| !attr_name_is(a, "skip_authorize"));
 }

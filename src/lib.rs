@@ -73,3 +73,19 @@ pub fn public(attr: TokenStream, item: TokenStream) -> TokenStream {
     }
     router::common::relocate_below_owner("public", proc_macro2::TokenStream::new(), item)
 }
+
+/// Opts a route out of controller-level `#[authorize(...)]` permissions while
+/// keeping controller-level `#[middleware(...)]`. Bare marker read by
+/// `#[controller]`; when written above the route macro it moves itself below.
+#[proc_macro_attribute]
+pub fn skip_authorize(attr: TokenStream, item: TokenStream) -> TokenStream {
+    if !attr.is_empty() {
+        return syn::Error::new(
+            proc_macro2::Span::call_site(),
+            "#[skip_authorize] takes no arguments",
+        )
+        .to_compile_error()
+        .into();
+    }
+    router::common::relocate_below_owner("skip_authorize", proc_macro2::TokenStream::new(), item)
+}
