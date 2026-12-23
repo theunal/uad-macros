@@ -48,6 +48,9 @@ fn ensure_param_exists(func: &ItemFn, param: &Ident) -> syn::Result<()> {
             collect_bindings(&pat_type.pat, &mut bound);
         }
     }
+    // An or-pattern can bind the same name in several cases; list it once.
+    let mut seen = std::collections::HashSet::new();
+    bound.retain(|name| seen.insert(name.clone()));
     if bound.iter().any(|name| param == name) {
         return Ok(());
     }
@@ -81,6 +84,7 @@ fn collect_bindings(pat: &Pat, out: &mut Vec<String>) {
         Pat::Reference(p) => collect_bindings(&p.pat, out),
         Pat::Type(p) => collect_bindings(&p.pat, out),
         Pat::Paren(p) => collect_bindings(&p.pat, out),
+        Pat::Or(p) => p.cases.iter().for_each(|case| collect_bindings(case, out)),
         _ => {}
     }
 }
@@ -234,6 +238,37 @@ mod tests {
             strings(&["whole", "a", "b"])
         );
         assert!(bindings(quote!(_)).is_empty());
+    }
+
+    #[test]
+    fn collect_bindings_walks_or_patterns() {
+        assert_eq!(
+            bindings(quote!(Ok(value) | Err(value))),
+            strings(&["value", "value"])
+        );
+        assert_eq!(
+            bindings(quote!(first | second)),
+            strings(&["first", "second"])
+        );
+    }
+
+    #[test]
+    fn ensure_param_exists_finds_or_pattern_bindings() {
+        let func: ItemFn = syn::parse_quote! {
+            fn handler((Ok(value) | Err(value)): Result<u8, u8>) {}
+        };
+        let param = Ident::new("value", proc_macro2::Span::call_site());
+        assert!(ensure_param_exists(&func, &param).is_ok());
+
+        // The available-names list keeps one copy of the shared binding.
+        let missing = Ident::new("missing", proc_macro2::Span::call_site());
+        let err = ensure_param_exists(&func, &missing)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "#[validator] parameter `missing` is not a parameter of `handler`; available: value"
+        );
     }
 
     #[test]

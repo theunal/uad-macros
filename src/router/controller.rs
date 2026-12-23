@@ -210,9 +210,29 @@ fn process_submodule(
         let combined = join_paths(prefix, &inner_path);
         let path = sub.attrs[idx].path().clone();
         let lit = LitStr::new(&combined, Span::call_site());
-        sub.attrs[idx] = syn::parse_quote!(#[#path(#lit)]);
 
-        let mut insert_at = idx + 1;
+        // The inner module's own `#[middleware]` / `#[authorize]` markers are
+        // taken out and put back AFTER the inherited ones, so the outer
+        // controller's rules always run first no matter where the inner
+        // markers were written (above or below the inner `#[controller]`).
+        let mut own_markers: Vec<Attribute> = Vec::new();
+        let mut kept: Vec<Attribute> = Vec::with_capacity(sub.attrs.len());
+        for (i, a) in sub.attrs.drain(..).enumerate() {
+            if i != idx && (attr_name_is(&a, "middleware") || attr_name_is(&a, "authorize")) {
+                own_markers.push(a);
+            } else {
+                kept.push(a);
+            }
+        }
+        sub.attrs = kept;
+        let ctrl_idx = sub
+            .attrs
+            .iter()
+            .position(|a| attr_name_is(a, "controller"))
+            .unwrap_or(0);
+        sub.attrs[ctrl_idx] = syn::parse_quote!(#[#path(#lit)]);
+
+        let mut insert_at = ctrl_idx + 1;
         for kind in controller_middlewares {
             let marker = kind.to_attr_tokens();
             sub.attrs
@@ -223,6 +243,11 @@ fn process_submodule(
             let perms = controller_permissions;
             sub.attrs
                 .insert(insert_at, syn::parse_quote!(#[authorize(#(#perms),*)]));
+            insert_at += 1;
+        }
+        for marker in own_markers {
+            sub.attrs.insert(insert_at, marker);
+            insert_at += 1;
         }
         return;
     }

@@ -1,0 +1,5 @@
+error: controller expects a string literal prefix, e.g. #[controller("/users")]
+  --> src/tests/ui/nested_controller_invalid_prefix.rs:10:18
+   |
+10 |     #[controller(42)]
+   |                  ^^

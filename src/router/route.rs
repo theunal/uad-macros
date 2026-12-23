@@ -273,3 +273,32 @@ fn type_mentions(ty: &syn::Type, name: &str) -> bool {
     }
     walk(quote!(#ty), name)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::type_mentions;
+
+    fn mentions(ty: syn::Type) -> bool {
+        type_mentions(&ty, "CurrentUser")
+    }
+
+    #[test]
+    fn type_mentions_finds_current_user_in_nested_types() {
+        assert!(mentions(syn::parse_quote!(Extension<CurrentUser>)));
+        assert!(mentions(syn::parse_quote!(
+            Option<Extension<auth::CurrentUser>>
+        )));
+        assert!(mentions(syn::parse_quote!((
+            State<Arc<AppState>>,
+            Extension<CurrentUser>
+        ))));
+    }
+
+    #[test]
+    fn type_mentions_ignores_similar_and_unrelated_names() {
+        assert!(!mentions(syn::parse_quote!(Extension<CurrentUserDto>)));
+        assert!(!mentions(syn::parse_quote!(Extension<MyCurrentUser>)));
+        assert!(!mentions(syn::parse_quote!(State<Arc<AppState>>)));
+        assert!(!mentions(syn::parse_quote!(u8)));
+    }
+}

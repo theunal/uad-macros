@@ -14,7 +14,7 @@ the consuming crate compiles. It depends on `syn`, `quote` and `proc-macro2`.
 proc-macro = true
 
 [dependencies]
-syn = { version = "3.0.5", features = ["full"] }
+syn = { version = "3.0.9", features = ["full"] }
 quote = "1.0.47"
 proc-macro2 = "1.0.107"
 ```
@@ -259,6 +259,9 @@ What it does:
    the combined prefix (`/api/posts`) and inherits the outer controller's
    middleware and permissions as controller-level rules; it then expands on
    its own (its routes still see `#[public]` and `#[skip_authorize]`).
+   The outer controller's rules always come first; a nested controller's own
+   `#[middleware]` / `#[authorize]` markers are placed after the inherited
+   ones, whether they are written above or below the nested `#[controller]`.
    Modules nested three or more levels deep, and mixings of plain and
    controller modules, work the same way.
 
@@ -525,11 +528,11 @@ head --test validator --test conflicts` is the set CI runs on stable.
 | Suite | Tests | What it covers |
 |---|---|---|
 | `src/router/common.rs`, `src/router/authorize.rs`, `src/validator/mod.rs` (unit) | 31 | Path normalization/joining, route-shape conflict rules, attribute detection and marker relocation, middleware list/kind parsing/emission (including parameters), short and fully qualified permission path parsing, validator argument parsing (single/multiple parameters, grouped checks, malformed input), binding walk and parameter diagnostics. |
-| `src/tests/routes.rs` | 35 | Full expansion against a stand-in `AppState`/`RouteRegistrar`: controller prefixes and normalization, middleware/authorize propagation, middleware lists and parameterized entries, multiple controller attributes, public opt-out, deduplication, cfg-gated duplicates, trailing-slash distinction, short/fully qualified permission paths and cross-spelling deduplication, registered `method` metadata, GET/POST/PUT/DELETE/PATCH/OPTIONS routing. |
+| `src/tests/routes.rs` | 38 | Full expansion against a stand-in `AppState`/`RouteRegistrar`: controller prefixes and normalization, middleware/authorize propagation, middleware lists and parameterized entries, multiple controller attributes, public opt-out, deduplication, cfg-gated duplicates, trailing-slash distinction, short/fully qualified permission paths and cross-spelling deduplication, registered `method` metadata, GET/POST/PUT/DELETE/PATCH/OPTIONS routing. |
 | `src/tests/head.rs` | 3 | `#[head]` routes answer `HEAD` requests through the shared router, reject other methods, carry their middleware/permissions and record `method = "HEAD"`. |
 | `src/tests/conflicts.rs` | 2 | Duplicate routes in different modules and in different controllers panic when the method router is built, with both paths, the conflict count and the current handler in the message. |
 | `src/tests/validator.rs` | 16 | `#[validator]` injection on sync/async functions, destructured/struct/tuple/slice/paren/subpattern/reference parameters, trailing comma, several parameters per validator, several validators in one attribute (order and error), parenthesized first check, stacked attributes, route macro combination and generic validator paths. |
-| `src/tests/ui.rs` | 25 fixtures | Trybuild compile-fail snapshots for the diagnostics above. |
+| `src/tests/ui.rs` | 29 fixtures | Trybuild compile-fail snapshots for the diagnostics above. |
 
 The `include!("support/app.rs")` resolves relative to the test source file, so
 keep `src/tests/support/app.rs` next to `routes.rs`/`head.rs`/`validator.rs`; the
@@ -554,7 +557,7 @@ TRYBUILD=overwrite cargo test --test ui
 ```
 
 Compiler diagnostics are toolchain-specific, so CI runs the UI target on the
-pinned Rust 1.99.1 toolchain it was generated with, while the other suites run on
+pinned Rust 1.100.1 toolchain it was generated with, while the other suites run on
 stable. A release requires all suites to pass.
 
 ## Releasing
@@ -581,7 +584,7 @@ required reviewers or a deployment branch rule can be added there.
 If the tag and the `Cargo.toml` version differ, or any check fails, the crate is
 not published. The workflow does not run on `main` branch pushes: a release tag
 push is a single run that already contains the full check suite and the MSRV
-check against Rust 1.99.1.
+check against Rust 1.100.1.
 
 ## Extending the crate
 

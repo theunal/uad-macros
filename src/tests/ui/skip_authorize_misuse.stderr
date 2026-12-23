@@ -17,3 +17,9 @@ error: #[skip_authorize] can only be applied to route handler functions
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: this error originates in the attribute macro `uad_macros::skip_authorize` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: #[skip_authorize] takes no arguments
+  --> src/tests/ui/skip_authorize_misuse.rs:30:9
+   |
+30 |         #[skip_authorize(extra)]
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^

@@ -283,6 +283,28 @@ fn multiple_validator_attributes_all_run() {
     );
 }
 
+// The parameter name is bound by an or-pattern.
+#[uad_macros::validator(NewUserValidator, user)]
+fn validate_or_pattern((Ok(user) | Err(user)): Result<NewUser, NewUser>) -> Outcome {
+    Outcome::Created(user.name)
+}
+
+#[test]
+fn or_pattern_parameter_is_found_and_validated() {
+    assert_eq!(
+        validate_or_pattern(Ok(NewUser { name: "".into() })),
+        Outcome::Invalid("name is required".into())
+    );
+    assert_eq!(
+        validate_or_pattern(Err(NewUser { name: "  ".into() })),
+        Outcome::Invalid("name is required".into())
+    );
+    assert_eq!(
+        validate_or_pattern(Err(NewUser { name: "ada".into() })),
+        Outcome::Created("ada".into())
+    );
+}
+
 // One validator applied to several parameters, in order.
 #[uad_macros::validator(NewUserValidator, first, second)]
 fn validate_two_params(first: NewUser, second: NewUser) -> Outcome {

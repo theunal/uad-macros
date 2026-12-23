@@ -153,6 +153,14 @@ mod nested {
         }
     }
 
+    // Public wins over skip_authorize: no middleware, no permissions.
+    #[public]
+    #[skip_authorize]
+    #[get("/mixed")]
+    async fn mixed() -> &'static str {
+        "nested:mixed"
+    }
+
     // A nested #[controller] joins its prefix with the outer one and inherits
     // the outer middleware and permissions as controller-level rules.
     #[controller("/posts")]
@@ -175,6 +183,53 @@ mod nested {
         async fn open() -> &'static str {
             "nested:posts:open"
         }
+    }
+}
+
+#[uad_macros::controller("/ordered")]
+#[uad_macros::middleware(auth)]
+#[uad_macros::authorize(Permission::UserRead)]
+mod ordered {
+    use uad_macros::*;
+
+    // The inner middleware is written ABOVE the inner controller, but the
+    // inherited outer rules must still run first.
+    #[middleware(logging)]
+    #[controller("/inner")]
+    mod inner {
+        use uad_macros::*;
+
+        #[get]
+        async fn index() -> &'static str {
+            "ordered:inner:index"
+        }
+    }
+
+    // Same, for a middleware written below the inner controller.
+    #[controller("/more")]
+    #[middleware(cors)]
+    mod more {
+        use uad_macros::*;
+
+        #[get]
+        #[authorize(Permission::AdminAccess)]
+        async fn index() -> &'static str {
+            "ordered:more:index"
+        }
+    }
+}
+
+// An external submodule (`mod name;`) inside a controller is ignored: its
+// routes are not prefixed and it does not inherit controller rules.
+#[uad_macros::controller("/external")]
+mod external_controller {
+    use uad_macros::*;
+
+    mod handlers;
+
+    #[get]
+    async fn root() -> &'static str {
+        "external:root"
     }
 }
 
@@ -495,9 +550,11 @@ async fn registers_every_route_exactly_once() {
             "dedupe:index",
             "distinct:no-slash",
             "distinct:slash",
+            "external:root",
             "mw:index",
             "mw:ordered",
             "mw:public",
+            "nested:mixed",
             "nested:posts:create",
             "nested:posts:feed",
             "nested:posts:open",
@@ -506,6 +563,8 @@ async fn registers_every_route_exactly_once() {
             "nested:users:audit",
             "nested:users:list",
             "nested:users:show",
+            "ordered:inner:index",
+            "ordered:more:index",
             "perms:extra",
             "perms:index",
             "posts:create",
@@ -704,6 +763,63 @@ fn all_routes_merge_into_one_router_without_conflicts() {
 #[test]
 fn handlers_stay_callable_and_helpers_are_untouched() {
     assert_eq!(posts::helper(), 1);
+}
+
+#[tokio::test]
+async fn nested_controller_runs_inherited_middleware_first() {
+    // Inner `#[middleware(logging)]` is written above the inner controller.
+    let r = route("ordered:inner:index").await;
+    assert_eq!((r.method, r.path), (Method::GET, "/ordered/inner"));
+    assert_eq!(
+        r.middlewares,
+        [
+            MiddlewareKind::Auth,
+            MiddlewareKind::Logging,
+            MiddlewareKind::Authorize
+        ]
+    );
+    assert_eq!(r.permissions, [Permission::UserRead]);
+
+    // Inner `#[middleware(cors)]` is written below the inner controller; the
+    // inherited auth still comes first, and route permissions follow the
+    // controller ones.
+    let r = route("ordered:more:index").await;
+    assert_eq!((r.method, r.path), (Method::GET, "/ordered/more"));
+    assert_eq!(
+        r.middlewares,
+        [
+            MiddlewareKind::Auth,
+            MiddlewareKind::Cors,
+            MiddlewareKind::Authorize
+        ]
+    );
+    assert_eq!(
+        r.permissions,
+        [Permission::UserRead, Permission::AdminAccess]
+    );
+}
+
+#[tokio::test]
+async fn public_route_with_skip_authorize_is_public_only() {
+    let r = route("nested:mixed").await;
+    assert_eq!((r.method, r.path), (Method::GET, "/nested/mixed"));
+    assert!(r.public);
+    assert!(r.middlewares.is_empty());
+    assert!(r.permissions.is_empty());
+}
+
+#[test]
+fn external_submodule_inside_controller_is_ignored() {
+    let paths: Vec<&'static str> = inventory::iter::<RouteRegistrar>()
+        .map(|reg| reg.path)
+        .collect();
+    assert!(paths.contains(&"/external"));
+    assert!(
+        paths
+            .iter()
+            .all(|path| !path.starts_with("/external/handlers")),
+        "external module routes must stay unprefixed: {paths:?}"
+    );
 }
 
 #[tokio::test]

@@ -517,6 +517,46 @@ mod tests {
     }
 
     #[test]
+    fn has_attr_matches_qualified_attribute_paths_only() {
+        let attrs: Vec<syn::Attribute> = vec![
+            syn::parse_quote!(#[uad_macros::public]),
+            syn::parse_quote!(#[get("/users")]),
+        ];
+        assert!(has_attr(&attrs, "public"));
+        assert!(has_attr(&attrs, "get"));
+        assert!(!has_attr(&attrs, "post"));
+        assert!(!has_attr(&attrs, "publicly"));
+        assert!(!has_attr(&[], "public"));
+    }
+
+    #[test]
+    fn parse_middleware_attr_handles_list_path_and_name_value_forms() {
+        let list: syn::Attribute = syn::parse_quote!(#[middleware(auth, cors)]);
+        assert_eq!(
+            parse_middleware_attr(&list).unwrap(),
+            [MiddlewareKind::Auth, MiddlewareKind::Cors]
+        );
+
+        for attr in [
+            syn::parse_quote!(#[middleware]),
+            syn::parse_quote!(#[middleware = "auth"]),
+        ] {
+            let err = parse_middleware_attr(&attr).unwrap_err().to_string();
+            assert!(err.contains("comma-separated list"), "{err}");
+        }
+    }
+
+    #[test]
+    fn authorize_kind_renders_the_authorize_marker() {
+        // Only the macro adds this kind; it is not accepted in #[middleware] and
+        // therefore has no round-trip test.
+        assert_eq!(
+            MiddlewareKind::Authorize.to_attr_tokens().to_string(),
+            quote!(authorize).to_string()
+        );
+    }
+
+    #[test]
     fn middleware_kind_to_tokens_emits_routing_paths() {
         assert_eq!(
             MiddlewareKind::Auth.to_tokens().to_string(),

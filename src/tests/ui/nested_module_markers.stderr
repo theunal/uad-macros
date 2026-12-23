@@ -1,0 +1,15 @@
+error: #[public] can only be applied to route handler functions
+  --> src/tests/ui/nested_module_markers.rs:18:5
+   |
+18 |     #[public]
+   |     ^^^^^^^^^
+   |
+   = note: this error originates in the attribute macro `public` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: #[middleware] on a module requires #[controller(...)]
+  --> src/tests/ui/nested_module_markers.rs:10:5
+   |
+10 |     #[middleware(auth)]
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the attribute macro `middleware` (in Nightly builds, run with -Z macro-backtrace for more info)
