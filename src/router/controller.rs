@@ -273,27 +273,27 @@ fn normalize_route_marker_order(func: &mut ItemFn) {
 
 /// `#[cfg_attr(..., get("/x"))]` would only expand after this controller
 /// copied prefixes and rules, so the route would register unprefixed and
-/// unprotected. Reject it instead.
+/// unprotected. Nested `#[cfg_attr(all(), cfg_attr(all(), get("/x")))]` has the
+/// same problem, so walk the whole attribute tree. Reject it instead.
 fn cfg_attr_contains_route(attr: &Attribute) -> bool {
-    use syn::parse::Parser;
+    attr.path().is_ident("cfg_attr") && carries_route(&attr.meta)
+}
 
-    if !attr.path().is_ident("cfg_attr") {
-        return false;
+fn carries_route(meta: &syn::Meta) -> bool {
+    use syn::{Meta, Token, punctuated::Punctuated};
+
+    if meta.path().is_ident("cfg_attr") {
+        let Meta::List(list) = meta else {
+            return false;
+        };
+        return list
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .is_ok_and(|items| items.iter().skip(1).any(carries_route));
     }
-    let syn::Meta::List(list) = &attr.meta else {
-        return false;
-    };
-    let Ok(items) = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated
-        .parse2(list.tokens.clone())
-    else {
-        return false;
-    };
-    items.iter().skip(1).any(|meta| {
-        meta.path()
-            .segments
-            .last()
-            .is_some_and(|seg| ROUTE_MACROS.contains(&seg.ident.to_string().as_str()))
-    })
+    meta.path()
+        .segments
+        .last()
+        .is_some_and(|s| ROUTE_MACROS.contains(&s.ident.to_string().as_str()))
 }
 
 fn process_fn(

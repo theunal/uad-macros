@@ -71,7 +71,9 @@ Token yoksa veya geçersizse `401` döner.
 - `auth` / `auth_middleware`: kimlik doğrulama (politika yok)
 - `logging`: istek ve yanıtı stderr'e yazar
 - `rate_limit(N)`: rota için dakikada `N` istek; aşınca `429`
-- `cors`: `Access-Control-Allow-*` başlıklarını ekler
+- `cors`: `tower-http` paketinin `CorsLayer::permissive()` katmanını ekler.
+  CORS preflight (`OPTIONS` + `Access-Control-Request-Method`) isteğini katman
+  kendisi yanıtlar; tarayıcı başka bir origin'den istek atabilir.
 
 ### `#[authorize]` biçimleri
 
@@ -151,4 +153,10 @@ curl -X POST http://127.0.0.1:3000/api/reports/export \
 
 # public
 curl http://127.0.0.1:3000/api/admin/status
+
+# CORS preflight -> 200, Access-Control-Allow-* başlıklarıyla
+curl -i -X OPTIONS http://127.0.0.1:3000/api/users \
+  -H 'Origin: https://example.com' \
+  -H 'Access-Control-Request-Method: GET' \
+  -H 'Access-Control-Request-Headers: authorization'
 ```

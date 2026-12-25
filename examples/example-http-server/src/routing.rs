@@ -1,16 +1,16 @@
-//! `server/src/routing.rs` dosyasının örnek karşılığı: `inventory`
-//! kayıtlarını okur, yetki katmanını ve middleware'leri uygular, aynı yoldaki
-//! method router'larını birleştirir.
+//! Bu örnek routing modülü: `inventory` kayıtlarını okur, yetki katmanını ve
+//! middleware'leri uygular, aynı yoldaki method router'larını birleştirir.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::Request;
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::StatusCode;
 use axum::middleware::{Next, from_fn};
 use axum::response::{IntoResponse, Response};
 use axum::routing::MethodRouter;
+use tower_http::cors::CorsLayer;
 
 use crate::CurrentUser;
 use crate::auth::{AUTHENTICATED_ONLY, Authorization};
@@ -48,24 +48,6 @@ async fn logging_layer(request: Request, next: Next) -> Response {
         "[logging] {method} {path} -> {} ({} ms)",
         response.status().as_u16(),
         started.elapsed().as_millis()
-    );
-    response
-}
-
-async fn cors_layer(request: Request, next: Next) -> Response {
-    let mut response = next.run(request).await;
-    let headers = response.headers_mut();
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_ORIGIN,
-        HeaderValue::from_static("*"),
-    );
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS"),
-    );
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("authorization,content-type"),
     );
     response
 }
@@ -120,7 +102,7 @@ pub fn build_router(auth: Arc<Authorization<CurrentUser, Permission>>) -> axum::
             router = match kind {
                 MiddlewareKind::Auth => router,
                 MiddlewareKind::Logging => router.layer(from_fn(logging_layer)),
-                MiddlewareKind::Cors => router.layer(from_fn(cors_layer)),
+                MiddlewareKind::Cors => router.layer(CorsLayer::permissive()),
                 MiddlewareKind::RateLimit(limit) => {
                     let limiter = Arc::new(RateLimiter::new(*limit));
                     router.layer(from_fn(move |request: Request, next: Next| {
