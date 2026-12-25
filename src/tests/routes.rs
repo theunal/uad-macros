@@ -3,7 +3,10 @@
 include!("support/app.rs");
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use crate::auth::{Authorization, Context, Policy, Requirement};
+use axum::Extension;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use domain::permission::Permission;
@@ -465,13 +468,114 @@ async fn bare_outside_controller() -> &'static str {
     "bare_outside"
 }
 
+// Standalone routes for the authorization-policy tests.
+#[uad_macros::get("/auth/bare")]
+#[uad_macros::authorize]
+async fn auth_bare() -> &'static str {
+    "auth:bare"
+}
+
+#[uad_macros::authorize]
+#[uad_macros::get("/auth/bare-above")]
+async fn auth_bare_above() -> &'static str {
+    "auth:bare-above"
+}
+
+#[uad_macros::get("/auth/named")]
+#[uad_macros::authorize("my_policy")]
+async fn auth_named() -> &'static str {
+    "auth:named"
+}
+
+#[uad_macros::get("/auth/named-perm")]
+#[uad_macros::authorize("my_policy", Permission::UserRead)]
+async fn auth_named_perm() -> &'static str {
+    "auth:named-perm"
+}
+
+#[uad_macros::get("/auth/admin-only")]
+#[uad_macros::authorize("admin_only")]
+async fn auth_admin_only() -> &'static str {
+    "auth:admin-only"
+}
+
+#[uad_macros::authorize("my_policy")]
+#[uad_macros::get("/auth/above")]
+async fn auth_above() -> &'static str {
+    "auth:above"
+}
+
+#[uad_macros::get("/auth/and")]
+#[uad_macros::authorize(Permission::UserRead)]
+#[uad_macros::authorize("admin_only")]
+async fn auth_and() -> &'static str {
+    "auth:and"
+}
+
+#[uad_macros::get("/auth/current-user")]
+#[uad_macros::authorize]
+async fn auth_current_user(Extension(_user): Extension<CurrentUser>) -> &'static str {
+    "auth:current-user"
+}
+
+// #[authorize] alone supplies authentication: no #[middleware(auth)] needed.
+#[uad_macros::get("/authorize-only")]
+#[uad_macros::authorize(Permission::UserRead)]
+async fn authorize_only() -> &'static str {
+    "authorize-only"
+}
+
+#[uad_macros::controller("/policy")]
+#[uad_macros::authorize("my_policy")]
+mod policy_controller {
+    use uad_macros::*;
+
+    #[get]
+    async fn guarded() -> &'static str {
+        "policy:guarded"
+    }
+
+    #[get("/extra")]
+    #[authorize(Permission::UserRead)]
+    async fn extra() -> &'static str {
+        "policy:extra"
+    }
+
+    #[get("/open")]
+    #[skip_authorize]
+    async fn open() -> &'static str {
+        "policy:open"
+    }
+}
+
 #[derive(Debug)]
 struct Resolved {
     method: Method,
     path: &'static str,
     middlewares: &'static [MiddlewareKind],
-    permissions: &'static [Permission],
+    requirements: &'static [Requirement<Permission>],
     public: bool,
+}
+
+type RequirementSummary = (Option<&'static str>, Vec<Permission>);
+
+fn summarized(requirements: &[Requirement<Permission>]) -> Vec<RequirementSummary> {
+    requirements
+        .iter()
+        .map(|r| (r.policy, r.permissions.to_vec()))
+        .collect()
+}
+
+fn perm(permissions: &[Permission]) -> RequirementSummary {
+    (None, permissions.to_vec())
+}
+
+fn policy(name: &'static str, permissions: &[Permission]) -> RequirementSummary {
+    (Some(name), permissions.to_vec())
+}
+
+fn empty_req() -> RequirementSummary {
+    (None, Vec::new())
 }
 
 /// Each route is probed once with the HTTP method stored on its registration
@@ -516,7 +620,7 @@ async fn routes() -> HashMap<String, Resolved> {
                 method,
                 path: reg.path,
                 middlewares: reg.middlewares,
-                permissions: reg.required_permissions,
+                requirements: reg.requirements,
                 public: reg.public,
             },
         );
@@ -546,6 +650,15 @@ async fn registers_every_route_exactly_once() {
             "admin:list_users",
             "admin:profile",
             "admin:status",
+            "auth:above",
+            "auth:admin-only",
+            "auth:and",
+            "auth:bare",
+            "auth:bare-above",
+            "auth:current-user",
+            "auth:named",
+            "auth:named-perm",
+            "authorize-only",
             "bare_outside",
             "dedupe:index",
             "distinct:no-slash",
@@ -567,6 +680,9 @@ async fn registers_every_route_exactly_once() {
             "ordered:more:index",
             "perms:extra",
             "perms:index",
+            "policy:extra",
+            "policy:guarded",
+            "policy:open",
             "posts:create",
             "posts:edit",
             "posts:list",
@@ -652,24 +768,18 @@ async fn explicit_and_controller_middleware_are_deduplicated() {
 }
 
 #[tokio::test]
-async fn authorize_adds_permissions_and_authorize_middleware() {
+async fn authorize_becomes_requirement_without_authorize_middleware() {
     let r = route("users:create").await;
-    assert_eq!(
-        r.middlewares,
-        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
-    );
-    assert_eq!(r.permissions, [Permission::UserWrite]);
+    assert_eq!(r.middlewares, [MiddlewareKind::Auth]);
+    assert_eq!(summarized(r.requirements), [perm(&[Permission::UserWrite])]);
 }
 
 #[tokio::test]
 async fn authorize_above_route_macro_works_and_dedupes_permissions() {
     let r = route("users:remove").await;
     assert_eq!(r.method, Method::DELETE);
-    assert_eq!(
-        r.middlewares,
-        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
-    );
-    assert_eq!(r.permissions, [Permission::UserRead]);
+    assert_eq!(r.middlewares, [MiddlewareKind::Auth]);
+    assert_eq!(summarized(r.requirements), [perm(&[Permission::UserRead])]);
 }
 
 #[tokio::test]
@@ -677,7 +787,7 @@ async fn public_routes_opt_out_of_controller_middleware() {
     let r = route("users:health").await;
     assert!(r.public);
     assert!(r.middlewares.is_empty());
-    assert!(r.permissions.is_empty());
+    assert!(r.requirements.is_empty());
 }
 
 #[tokio::test]
@@ -706,33 +816,37 @@ async fn non_public_routes_default_to_not_public() {
 async fn controller_authorize_is_applied_to_every_route() {
     let r = route("admin:dashboard").await;
     assert_eq!((r.method, r.path), (Method::GET, "/admin"));
+    assert_eq!(r.middlewares, [MiddlewareKind::Auth]);
     assert_eq!(
-        r.middlewares,
-        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
+        summarized(r.requirements),
+        [perm(&[Permission::AdminAccess])]
     );
-    assert_eq!(r.permissions, [Permission::AdminAccess]);
 }
 
 #[tokio::test]
-async fn controller_and_route_permissions_are_merged_in_order() {
+async fn controller_and_route_requirements_are_kept_separate_in_order() {
     let r = route("admin:create_user").await;
     assert_eq!((r.method, r.path), (Method::POST, "/admin/users"));
+    assert_eq!(r.middlewares, [MiddlewareKind::Auth]);
     assert_eq!(
-        r.permissions,
-        [Permission::AdminAccess, Permission::UserWrite]
+        summarized(r.requirements),
+        [
+            perm(&[Permission::AdminAccess]),
+            perm(&[Permission::UserWrite]),
+        ]
     );
 }
 
 #[tokio::test]
-async fn repeated_controller_permission_is_deduplicated() {
+async fn repeated_controller_permission_exists_in_separate_requirements() {
     let r = route("admin:list_users").await;
+    assert_eq!(r.middlewares, [MiddlewareKind::Auth]);
     assert_eq!(
-        r.permissions,
-        [Permission::AdminAccess, Permission::UserRead]
-    );
-    assert_eq!(
-        r.middlewares,
-        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
+        summarized(r.requirements),
+        [
+            perm(&[Permission::AdminAccess]),
+            perm(&[Permission::AdminAccess, Permission::UserRead]),
+        ]
     );
 }
 
@@ -741,18 +855,15 @@ async fn public_routes_opt_out_of_controller_authorize() {
     let r = route("admin:status").await;
     assert!(r.public);
     assert!(r.middlewares.is_empty());
-    assert!(r.permissions.is_empty());
+    assert!(r.requirements.is_empty());
 }
 
 #[tokio::test]
 async fn controller_attributes_above_controller_macro_are_applied() {
     let r = route("reports:index").await;
     assert_eq!((r.method, r.path), (Method::GET, "/reports"));
-    assert_eq!(
-        r.middlewares,
-        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
-    );
-    assert_eq!(r.permissions, [Permission::UserRead]);
+    assert_eq!(r.middlewares, [MiddlewareKind::Auth]);
+    assert_eq!(summarized(r.requirements), [perm(&[Permission::UserRead])]);
 }
 
 #[test]
@@ -772,30 +883,22 @@ async fn nested_controller_runs_inherited_middleware_first() {
     assert_eq!((r.method, r.path), (Method::GET, "/ordered/inner"));
     assert_eq!(
         r.middlewares,
-        [
-            MiddlewareKind::Auth,
-            MiddlewareKind::Logging,
-            MiddlewareKind::Authorize
-        ]
+        [MiddlewareKind::Auth, MiddlewareKind::Logging]
     );
-    assert_eq!(r.permissions, [Permission::UserRead]);
+    assert_eq!(summarized(r.requirements), [perm(&[Permission::UserRead])]);
 
     // Inner `#[middleware(cors)]` is written below the inner controller; the
     // inherited auth still comes first, and route permissions follow the
     // controller ones.
     let r = route("ordered:more:index").await;
     assert_eq!((r.method, r.path), (Method::GET, "/ordered/more"));
+    assert_eq!(r.middlewares, [MiddlewareKind::Auth, MiddlewareKind::Cors]);
     assert_eq!(
-        r.middlewares,
+        summarized(r.requirements),
         [
-            MiddlewareKind::Auth,
-            MiddlewareKind::Cors,
-            MiddlewareKind::Authorize
+            perm(&[Permission::UserRead]),
+            perm(&[Permission::AdminAccess]),
         ]
-    );
-    assert_eq!(
-        r.permissions,
-        [Permission::UserRead, Permission::AdminAccess]
     );
 }
 
@@ -805,7 +908,7 @@ async fn public_route_with_skip_authorize_is_public_only() {
     assert_eq!((r.method, r.path), (Method::GET, "/nested/mixed"));
     assert!(r.public);
     assert!(r.middlewares.is_empty());
-    assert!(r.permissions.is_empty());
+    assert!(r.requirements.is_empty());
 }
 
 #[test]
@@ -865,24 +968,24 @@ async fn controller_duplicate_middleware_attributes_are_deduplicated() {
 async fn multiple_controller_authorize_attributes_merge_in_order() {
     let r = route("perms:index").await;
     assert_eq!((r.method, r.path), (Method::GET, "/perms"));
+    assert_eq!(r.middlewares, [MiddlewareKind::Auth]);
     assert_eq!(
-        r.middlewares,
-        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
+        summarized(r.requirements),
+        [
+            perm(&[Permission::UserRead]),
+            perm(&[Permission::UserWrite, Permission::UserRead]),
+        ]
     );
-    assert_eq!(r.permissions, [Permission::UserRead, Permission::UserWrite]);
 
     let extra = route("perms:extra").await;
     assert_eq!((extra.method, extra.path), (Method::GET, "/perms/extra"));
+    assert_eq!(extra.middlewares, [MiddlewareKind::Auth]);
     assert_eq!(
-        extra.middlewares,
-        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
-    );
-    assert_eq!(
-        extra.permissions,
+        summarized(extra.requirements),
         [
-            Permission::UserRead,
-            Permission::UserWrite,
-            Permission::AdminAccess
+            perm(&[Permission::UserRead]),
+            perm(&[Permission::UserWrite, Permission::UserRead]),
+            perm(&[Permission::AdminAccess]),
         ]
     );
 }
@@ -891,15 +994,18 @@ async fn multiple_controller_authorize_attributes_merge_in_order() {
 async fn nested_modules_and_controllers_inherit_prefix_middleware_and_permissions() {
     let root = route("nested:root").await;
     assert_eq!((root.method, root.path), (Method::GET, "/nested"));
+    assert_eq!(root.middlewares, [MiddlewareKind::Auth]);
     assert_eq!(
-        root.middlewares,
-        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
+        summarized(root.requirements),
+        [perm(&[Permission::AdminAccess])]
     );
-    assert_eq!(root.permissions, [Permission::AdminAccess]);
 
     let list = route("nested:users:list").await;
     assert_eq!((list.method, list.path), (Method::GET, "/nested/users"));
-    assert_eq!(list.permissions, [Permission::AdminAccess]);
+    assert_eq!(
+        summarized(list.requirements),
+        [perm(&[Permission::AdminAccess])]
+    );
 
     let show = route("nested:users:show").await;
     assert_eq!(
@@ -907,7 +1013,7 @@ async fn nested_modules_and_controllers_inherit_prefix_middleware_and_permission
         (Method::GET, "/nested/users/{id}")
     );
     assert_eq!(show.middlewares, [MiddlewareKind::Auth]);
-    assert!(show.permissions.is_empty());
+    assert_eq!(summarized(show.requirements), [empty_req()]);
 
     let audit = route("nested:users:audit").await;
     assert_eq!(
@@ -915,8 +1021,11 @@ async fn nested_modules_and_controllers_inherit_prefix_middleware_and_permission
         (Method::GET, "/nested/users/{id}/audit")
     );
     assert_eq!(
-        audit.permissions,
-        [Permission::AdminAccess, Permission::UserRead]
+        summarized(audit.requirements),
+        [
+            perm(&[Permission::AdminAccess]),
+            perm(&[Permission::UserRead]),
+        ]
     );
 
     let stats = route("nested:users:admin:stats").await;
@@ -924,19 +1033,19 @@ async fn nested_modules_and_controllers_inherit_prefix_middleware_and_permission
         (stats.method, stats.path),
         (Method::GET, "/nested/users/admin/stats")
     );
+    assert_eq!(stats.middlewares, [MiddlewareKind::Auth]);
     assert_eq!(
-        stats.middlewares,
-        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
+        summarized(stats.requirements),
+        [perm(&[Permission::AdminAccess])]
     );
-    assert_eq!(stats.permissions, [Permission::AdminAccess]);
 
     let feed = route("nested:posts:feed").await;
     assert_eq!((feed.method, feed.path), (Method::GET, "/nested/posts"));
+    assert_eq!(feed.middlewares, [MiddlewareKind::Auth]);
     assert_eq!(
-        feed.middlewares,
-        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
+        summarized(feed.requirements),
+        [perm(&[Permission::AdminAccess])]
     );
-    assert_eq!(feed.permissions, [Permission::AdminAccess]);
 
     let create = route("nested:posts:create").await;
     assert_eq!(
@@ -944,7 +1053,7 @@ async fn nested_modules_and_controllers_inherit_prefix_middleware_and_permission
         (Method::POST, "/nested/posts")
     );
     assert_eq!(create.middlewares, [MiddlewareKind::Auth]);
-    assert!(create.permissions.is_empty());
+    assert_eq!(summarized(create.requirements), [empty_req()]);
 
     let open = route("nested:posts:open").await;
     assert_eq!(
@@ -953,7 +1062,7 @@ async fn nested_modules_and_controllers_inherit_prefix_middleware_and_permission
     );
     assert!(open.public);
     assert!(open.middlewares.is_empty());
-    assert!(open.permissions.is_empty());
+    assert!(open.requirements.is_empty());
 }
 
 #[tokio::test]
@@ -964,15 +1073,15 @@ async fn skip_authorize_opts_out_of_controller_permissions_only() {
         (Method::GET, "/admin/profile")
     );
     assert_eq!(profile.middlewares, [MiddlewareKind::Auth]);
-    assert!(profile.permissions.is_empty());
+    assert_eq!(summarized(profile.requirements), [empty_req()]);
 
     let audit = route("admin:audit").await;
     assert_eq!((audit.method, audit.path), (Method::GET, "/admin/audit"));
+    assert_eq!(audit.middlewares, [MiddlewareKind::Auth]);
     assert_eq!(
-        audit.middlewares,
-        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
+        summarized(audit.requirements),
+        [empty_req(), perm(&[Permission::UserRead])]
     );
-    assert_eq!(audit.permissions, [Permission::UserRead]);
 }
 
 #[tokio::test]
@@ -1059,10 +1168,9 @@ async fn controller_lists_merge_with_route_middleware_before_authorize() {
             MiddlewareKind::Auth,
             MiddlewareKind::Logging,
             MiddlewareKind::RateLimit(100),
-            MiddlewareKind::Authorize,
         ]
     );
-    assert_eq!(r.permissions, [Permission::UserWrite]);
+    assert_eq!(summarized(r.requirements), [perm(&[Permission::UserWrite])]);
 }
 
 #[tokio::test]
@@ -1071,42 +1179,330 @@ async fn public_route_opts_out_of_controller_middleware_list() {
     assert_eq!((r.method, r.path), (Method::PUT, "/mw/public"));
     assert!(r.public);
     assert!(r.middlewares.is_empty());
-    assert!(r.permissions.is_empty());
+    assert!(r.requirements.is_empty());
 }
 
 #[tokio::test]
 async fn fully_qualified_permission_paths_work_on_controller_and_route() {
     let r = route("qualified:index").await;
     assert_eq!((r.method, r.path), (Method::GET, "/qualified"));
-    assert_eq!(
-        r.middlewares,
-        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
-    );
-    assert_eq!(r.permissions, [Permission::UserRead]);
+    assert_eq!(r.middlewares, [MiddlewareKind::Auth]);
+    assert_eq!(summarized(r.requirements), [perm(&[Permission::UserRead])]);
 
     let r = route("qualified:fully").await;
     assert_eq!((r.method, r.path), (Method::PUT, "/qualified/fully"));
     assert_eq!(
-        r.permissions,
-        [Permission::UserRead, Permission::AdminAccess]
+        summarized(r.requirements),
+        [
+            perm(&[Permission::UserRead]),
+            perm(&[Permission::AdminAccess]),
+        ]
     );
 
     let r = route("qualified:standalone").await;
     assert_eq!((r.method, r.path), (Method::GET, "/qualified-standalone"));
-    assert_eq!(r.permissions, [Permission::UserRead, Permission::UserWrite]);
     assert_eq!(
-        r.middlewares,
-        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
+        summarized(r.requirements),
+        [perm(&[Permission::UserRead, Permission::UserWrite])]
     );
+    assert_eq!(r.middlewares, [MiddlewareKind::Auth]);
 }
 
 #[tokio::test]
 async fn fully_qualified_and_short_permissions_deduplicate_by_variant() {
     let r = route("qualified:mixed").await;
     assert_eq!((r.method, r.path), (Method::POST, "/qualified/mixed"));
+    assert_eq!(r.middlewares, [MiddlewareKind::Auth]);
     assert_eq!(
-        r.middlewares,
-        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
+        summarized(r.requirements),
+        [
+            perm(&[Permission::UserRead]),
+            perm(&[Permission::UserRead, Permission::UserWrite]),
+        ]
     );
-    assert_eq!(r.permissions, [Permission::UserRead, Permission::UserWrite]);
+}
+
+type TestAuth = Arc<Authorization<CurrentUser, Permission>>;
+
+fn test_auth_with(user: Option<CurrentUser>) -> TestAuth {
+    Arc::new(
+        Authorization::new(move |_headers: axum::http::HeaderMap| {
+            let user = user.clone();
+            async move { user }
+        })
+        .default_policy(Policy::require_all())
+        .add_policy(
+            "my_policy",
+            Policy::new(|ctx: &Context<CurrentUser, Permission>| ctx.user.is_admin),
+        )
+        .add_policy(
+            "admin_only",
+            Policy::new(|ctx: &Context<CurrentUser, Permission>| ctx.user.is_admin),
+        )
+        .on_unauthorized(|_| (StatusCode::UNAUTHORIZED, "giriş yapın"))
+        .on_forbidden(|_| (StatusCode::FORBIDDEN, "yetkiniz yok")),
+    )
+}
+
+fn test_auth_with_policy_forbidden(user: Option<CurrentUser>) -> TestAuth {
+    Arc::new(
+        Authorization::new(move |_headers: axum::http::HeaderMap| {
+            let user = user.clone();
+            async move { user }
+        })
+        .default_policy(Policy::require_all())
+        .add_policy(
+            "my_policy",
+            Policy::new(|ctx: &Context<CurrentUser, Permission>| ctx.user.is_admin),
+        )
+        .add_policy(
+            "admin_only",
+            Policy::new(|ctx: &Context<CurrentUser, Permission>| ctx.user.is_admin)
+                .on_forbidden(|_| (StatusCode::FORBIDDEN, "admin gerekli")),
+        )
+        .on_unauthorized(|_| (StatusCode::UNAUTHORIZED, "giriş yapın"))
+        .on_forbidden(|_| (StatusCode::FORBIDDEN, "yetkiniz yok")),
+    )
+}
+
+async fn respond(auth: TestAuth, method: Method, uri: &str) -> (StatusCode, String) {
+    let app = crate::build_router_with_auth(auth);
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .body(Body::empty())
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn authorization_returns_custom_unauthorized_response() {
+    for uri in ["/auth/bare", "/authorize-only", "/policy/open"] {
+        let (status, body) = respond(test_auth_with(None), Method::GET, uri).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+        assert_eq!(body, "giriş yapın", "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn authorization_returns_custom_forbidden_response() {
+    let user = Some(CurrentUser {
+        permissions: vec![],
+        is_admin: false,
+    });
+    let (status, body) = respond(test_auth_with(user), Method::GET, "/authorize-only").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body, "yetkiniz yok");
+}
+
+#[tokio::test]
+async fn named_policy_forbidden_response_overrides_global() {
+    let user = Some(CurrentUser {
+        permissions: vec![],
+        is_admin: false,
+    });
+    let (status, body) = respond(
+        test_auth_with_policy_forbidden(user),
+        Method::GET,
+        "/auth/admin-only",
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body, "admin gerekli");
+}
+
+#[tokio::test]
+async fn named_policy_replaces_default_policy() {
+    let admin = Some(CurrentUser {
+        permissions: vec![],
+        is_admin: true,
+    });
+    let (status, body) = respond(test_auth_with(admin), Method::GET, "/auth/admin-only").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "auth:admin-only");
+
+    let admin = Some(CurrentUser {
+        permissions: vec![],
+        is_admin: true,
+    });
+    let (status, _) = respond(test_auth_with(admin), Method::GET, "/authorize-only").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn bare_authorize_skips_default_policy() {
+    let auth: TestAuth = Arc::new(
+        Authorization::new(|_headers: axum::http::HeaderMap| async move {
+            Some(CurrentUser {
+                permissions: vec![],
+                is_admin: false,
+            })
+        })
+        .default_policy(Policy::new(|_ctx: &Context<CurrentUser, Permission>| false))
+        .add_policy(
+            "my_policy",
+            Policy::new(|ctx: &Context<CurrentUser, Permission>| ctx.user.is_admin),
+        )
+        .add_policy(
+            "admin_only",
+            Policy::new(|ctx: &Context<CurrentUser, Permission>| ctx.user.is_admin),
+        ),
+    );
+    for uri in ["/auth/bare", "/auth/bare-above", "/policy/open"] {
+        let (status, _) = respond(auth.clone(), Method::GET, uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn bare_authorize_rejects_invalid_credentials() {
+    let auth: TestAuth = Arc::new(
+        Authorization::new(|_headers: axum::http::HeaderMap| async move { None::<CurrentUser> })
+            .add_policy(
+                "my_policy",
+                Policy::new(|_ctx: &Context<CurrentUser, Permission>| true),
+            )
+            .add_policy(
+                "admin_only",
+                Policy::new(|_ctx: &Context<CurrentUser, Permission>| true),
+            ),
+    );
+    let (status, _) = respond(auth, Method::GET, "/auth/bare").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn controller_and_route_requirements_are_both_enforced() {
+    let not_admin = Some(CurrentUser {
+        permissions: vec![Permission::UserRead],
+        is_admin: false,
+    });
+    let (status, _) = respond(test_auth_with(not_admin), Method::GET, "/policy/extra").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let admin_without_read = Some(CurrentUser {
+        permissions: vec![],
+        is_admin: true,
+    });
+    let (status, _) = respond(
+        test_auth_with(admin_without_read),
+        Method::GET,
+        "/policy/extra",
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let admin = Some(CurrentUser {
+        permissions: vec![],
+        is_admin: true,
+    });
+    let (status, body) = respond(test_auth_with(admin), Method::GET, "/policy").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "policy:guarded");
+
+    let admin_with_read = Some(CurrentUser {
+        permissions: vec![Permission::UserRead],
+        is_admin: true,
+    });
+    let (status, body) = respond(
+        test_auth_with(admin_with_read),
+        Method::GET,
+        "/policy/extra",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "policy:extra");
+}
+
+#[tokio::test]
+async fn skip_authorize_keeps_authentication_only() {
+    let user = Some(CurrentUser {
+        permissions: vec![],
+        is_admin: false,
+    });
+    let (status, body) = respond(test_auth_with(user), Method::GET, "/policy/open").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "policy:open");
+}
+
+#[test]
+fn undefined_policy_panics_at_startup() {
+    let auth: TestAuth = Arc::new(Authorization::new(
+        |_headers: axum::http::HeaderMap| async move { None::<CurrentUser> },
+    ));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = crate::build_router_with_auth(auth);
+    }));
+    let payload = result.expect_err("undefined policy must panic at startup");
+    let msg = if let Some(msg) = payload.downcast_ref::<String>() {
+        msg.clone()
+    } else if let Some(msg) = payload.downcast_ref::<&str>() {
+        (*msg).to_string()
+    } else {
+        panic!("unexpected panic payload");
+    };
+    assert!(msg.contains("undefined policy"), "{msg}");
+    assert!(
+        msg.contains("my_policy") || msg.contains("admin_only"),
+        "{msg}"
+    );
+}
+
+#[tokio::test]
+async fn authorize_policies_and_permissions_are_recorded() {
+    let r = route("auth:named").await;
+    assert!(r.middlewares.is_empty());
+    assert_eq!(summarized(r.requirements), [policy("my_policy", &[])]);
+
+    let r = route("auth:named-perm").await;
+    assert_eq!(
+        summarized(r.requirements),
+        [policy("my_policy", &[Permission::UserRead])]
+    );
+
+    let r = route("auth:bare").await;
+    assert!(r.middlewares.is_empty());
+    assert_eq!(summarized(r.requirements), [empty_req()]);
+
+    let r = route("auth:and").await;
+    assert_eq!(
+        summarized(r.requirements),
+        [perm(&[Permission::UserRead]), policy("admin_only", &[])]
+    );
+
+    let r = route("auth:current-user").await;
+    assert_eq!(summarized(r.requirements), [empty_req()]);
+
+    let r = route("authorize-only").await;
+    assert!(r.middlewares.is_empty());
+    assert_eq!(summarized(r.requirements), [perm(&[Permission::UserRead])]);
+
+    let r = route("policy:guarded").await;
+    assert_eq!(summarized(r.requirements), [policy("my_policy", &[])]);
+
+    let r = route("policy:extra").await;
+    assert_eq!(
+        summarized(r.requirements),
+        [policy("my_policy", &[]), perm(&[Permission::UserRead])]
+    );
+
+    let r = route("policy:open").await;
+    assert_eq!(summarized(r.requirements), [empty_req()]);
+}
+
+#[tokio::test]
+async fn authorize_above_and_below_route_macro_are_equivalent() {
+    assert_eq!(
+        summarized(route("auth:above").await.requirements),
+        summarized(route("auth:named").await.requirements),
+    );
+    assert_eq!(
+        summarized(route("auth:bare-above").await.requirements),
+        summarized(route("auth:bare").await.requirements),
+    );
 }

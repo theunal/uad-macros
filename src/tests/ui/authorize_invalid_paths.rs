@@ -17,4 +17,8 @@ async fn too_many_segments() {}
 #[uad_macros::get("/d")]
 async fn trailing_separator() {}
 
+#[uad_macros::authorize(other::Permission::UserRead)]
+#[uad_macros::get("/e")]
+async fn foreign_module_path() {}
+
 fn main() {}

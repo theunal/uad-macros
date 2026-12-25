@@ -5,9 +5,9 @@ use proc_macro2::Span;
 use quote::quote;
 use syn::{Attribute, ItemFn, ItemMod, LitStr};
 
-use super::authorize::{parse_permission_paths, permission_variant};
+use super::authorize::parse_authorize_attr;
 use super::common::{
-    MiddlewareKind, attr_name, attr_name_is, has_attr, is_route_attr, join_paths,
+    MiddlewareKind, ROUTE_MACROS, attr_name, attr_name_is, has_attr, is_route_attr, join_paths,
     normalize_route_path, parse_middleware_attr, route_shape,
 };
 
@@ -74,8 +74,7 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<proc_macro2::Toke
     let mut item_mod: ItemMod = syn::parse(item)?;
 
     let mut controller_middlewares: Vec<MiddlewareKind> = Vec::new();
-    let mut controller_permissions: Vec<syn::Path> = Vec::new();
-    let mut first_authorize_attr: Option<Attribute> = None;
+    let mut controller_authorize_attrs: Vec<Attribute> = Vec::new();
     let mut kept_mod_attrs: Vec<Attribute> = Vec::new();
     for a in item_mod.attrs.drain(..) {
         if attr_name_is(&a, "middleware") {
@@ -85,46 +84,15 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<proc_macro2::Toke
                 }
             }
         } else if attr_name_is(&a, "authorize") {
-            let tokens = match &a.meta {
-                syn::Meta::List(ml) => ml.tokens.clone(),
-                _ => proc_macro2::TokenStream::new(),
-            };
-            let has_tokens = !tokens.is_empty();
-            let paths = parse_permission_paths(tokens).map_err(|e| {
-                if has_tokens {
-                    e
-                } else {
-                    syn::Error::new_spanned(&a, e.to_string())
-                }
-            })?;
-            for p in paths {
-                let variant = permission_variant(&p);
-                if !controller_permissions
-                    .iter()
-                    .any(|q| permission_variant(q) == variant)
-                {
-                    controller_permissions.push(p);
-                }
-            }
-            first_authorize_attr.get_or_insert(a);
+            // Validate now so the error points at the controller attribute,
+            // then copy the attribute as written onto every route.
+            parse_authorize_attr(&a)?;
+            controller_authorize_attrs.push(a);
         } else {
             kept_mod_attrs.push(a);
         }
     }
     item_mod.attrs = kept_mod_attrs;
-
-    // Checked here rather than per route so the error points at the
-    // controller attribute once instead of at every handler.
-    if let Some(authorize_attr) = &first_authorize_attr
-        && !controller_middlewares.contains(&MiddlewareKind::Auth)
-    {
-        return Err(syn::Error::new_spanned(
-            authorize_attr,
-            "controller-level #[authorize(...)] requires controller-level \
-             #[middleware(auth)]: the permission check reads the CurrentUser \
-             extension that only auth_middleware inserts",
-        ));
-    }
 
     let Some((_, content)) = &mut item_mod.content else {
         return Err(syn::Error::new_spanned(
@@ -138,7 +106,7 @@ fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<proc_macro2::Toke
         content,
         &prefix,
         &controller_middlewares,
-        &controller_permissions,
+        &controller_authorize_attrs,
         &mut ctx,
     );
 
@@ -153,7 +121,7 @@ fn process_items(
     content: &mut [syn::Item],
     prefix: &str,
     controller_middlewares: &[MiddlewareKind],
-    controller_permissions: &[syn::Path],
+    controller_authorize_attrs: &[Attribute],
     ctx: &mut Ctx,
 ) {
     for item in content.iter_mut() {
@@ -162,14 +130,14 @@ fn process_items(
                 func,
                 prefix,
                 controller_middlewares,
-                controller_permissions,
+                controller_authorize_attrs,
                 ctx,
             ),
             syn::Item::Mod(sub) => process_submodule(
                 sub,
                 prefix,
                 controller_middlewares,
-                controller_permissions,
+                controller_authorize_attrs,
                 ctx,
             ),
             _ => {}
@@ -194,7 +162,7 @@ fn process_submodule(
     sub: &mut ItemMod,
     prefix: &str,
     controller_middlewares: &[MiddlewareKind],
-    controller_permissions: &[syn::Path],
+    controller_authorize_attrs: &[Attribute],
     ctx: &mut Ctx,
 ) {
     if sub.content.is_none() {
@@ -239,10 +207,8 @@ fn process_submodule(
                 .insert(insert_at, syn::parse_quote!(#[middleware(#marker)]));
             insert_at += 1;
         }
-        if !controller_permissions.is_empty() {
-            let perms = controller_permissions;
-            sub.attrs
-                .insert(insert_at, syn::parse_quote!(#[authorize(#(#perms),*)]));
+        for authorize_attr in controller_authorize_attrs {
+            sub.attrs.insert(insert_at, authorize_attr.clone());
             insert_at += 1;
         }
         for marker in own_markers {
@@ -260,20 +226,92 @@ fn process_submodule(
             nested,
             &combined,
             controller_middlewares,
-            controller_permissions,
+            controller_authorize_attrs,
             ctx,
         );
     }
+}
+
+/// Route-level marker attributes written above the route macro would be
+/// relocated below it by their own proc macros after this controller expands,
+/// which would put them ahead of the controller-level rules copied in here.
+/// Move them below the route macro now (keeping their relative order) so the
+/// controller rules always come first whether written above or below.
+fn is_route_marker(attr: &Attribute) -> bool {
+    matches!(
+        attr_name(attr).as_deref(),
+        Some("middleware" | "authorize" | "public" | "skip_authorize")
+    )
+}
+
+fn normalize_route_marker_order(func: &mut ItemFn) {
+    let Some(route_pos) = func.attrs.iter().position(is_route_attr) else {
+        return;
+    };
+    let mut early = Vec::new();
+    let mut kept = Vec::with_capacity(func.attrs.len());
+    for (i, attr) in func.attrs.drain(..).enumerate() {
+        if i < route_pos && is_route_marker(&attr) {
+            early.push(attr);
+        } else {
+            kept.push(attr);
+        }
+    }
+    func.attrs = kept;
+    if early.is_empty() {
+        return;
+    }
+    let route_idx = func
+        .attrs
+        .iter()
+        .position(is_route_attr)
+        .expect("route macro still present");
+    for (offset, attr) in early.into_iter().enumerate() {
+        func.attrs.insert(route_idx + 1 + offset, attr);
+    }
+}
+
+/// `#[cfg_attr(..., get("/x"))]` would only expand after this controller
+/// copied prefixes and rules, so the route would register unprefixed and
+/// unprotected. Reject it instead.
+fn cfg_attr_contains_route(attr: &Attribute) -> bool {
+    use syn::parse::Parser;
+
+    if !attr.path().is_ident("cfg_attr") {
+        return false;
+    }
+    let syn::Meta::List(list) = &attr.meta else {
+        return false;
+    };
+    let Ok(items) = syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated
+        .parse2(list.tokens.clone())
+    else {
+        return false;
+    };
+    items.iter().skip(1).any(|meta| {
+        meta.path()
+            .segments
+            .last()
+            .is_some_and(|seg| ROUTE_MACROS.contains(&seg.ident.to_string().as_str()))
+    })
 }
 
 fn process_fn(
     func: &mut ItemFn,
     prefix: &str,
     controller_middlewares: &[MiddlewareKind],
-    controller_permissions: &[syn::Path],
+    controller_authorize_attrs: &[Attribute],
     ctx: &mut Ctx,
 ) {
+    normalize_route_marker_order(func);
     let fn_name = func.sig.ident.to_string();
+    if let Some(bad) = func.attrs.iter().find(|a| cfg_attr_contains_route(a)) {
+        ctx.push_error(syn::Error::new_spanned(
+            bad,
+            "#[cfg_attr] cannot carry a route macro inside a #[controller]: write the route \
+             macro directly on the handler so its prefix and rules apply",
+        ));
+    }
     let is_public = has_attr(&func.attrs, "public");
     // `#[cfg]` is not evaluated before an outer attribute macro runs, so
     // cfg-gated handlers are visible here. Two definitions conflict when
@@ -379,13 +417,22 @@ fn process_fn(
                 .insert(insert_at, syn::parse_quote!(#[middleware(#marker)]));
             insert_at += 1;
         }
-        // The route macro merges these with route-level permissions and
-        // removes duplicates. Original spans are kept so an unknown variant
-        // is reported on the controller attribute.
-        if !controller_permissions.is_empty() && !skip_authorize {
-            let perms = controller_permissions;
-            func.attrs
-                .insert(insert_at, syn::parse_quote!(#[authorize(#(#perms),*)]));
+        if skip_authorize {
+            // `#[skip_authorize]` drops controller policy/permissions but
+            // authentication remains: a single bare `#[authorize]` (auth only,
+            // no policy check) is equivalent to the dropped rules for auth.
+            if !controller_authorize_attrs.is_empty() {
+                func.attrs
+                    .insert(insert_at, syn::parse_quote!(#[authorize]));
+            }
+        } else {
+            // Copy controller-level authorize attributes as written so named
+            // policies and permission lists survive; each becomes its own
+            // Requirement on the route and all of them must pass.
+            for authorize_attr in controller_authorize_attrs {
+                func.attrs.insert(insert_at, authorize_attr.clone());
+                insert_at += 1;
+            }
         }
     }
 

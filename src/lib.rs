@@ -58,9 +58,11 @@ pub fn authorize(attr: TokenStream, item: TokenStream) -> TokenStream {
     router::authorize::authorize_impl(attr, item)
 }
 
-/// Marks a route as reachable without the auth middleware (also opts the
-/// route out of controller-level `#[middleware(...)]`). Bare marker read by
-/// the route macro; when written above the route macro it moves itself below.
+/// Marks a route as reachable without authentication or authorization (also
+/// opts the route out of controller-level `#[middleware(...)]` and
+/// `#[authorize(...)]`). Bare marker read by the route macro; when written
+/// above the route macro it moves itself below. Cannot be combined with
+/// `#[authorize]` on the same route.
 #[proc_macro_attribute]
 pub fn public(attr: TokenStream, item: TokenStream) -> TokenStream {
     if !attr.is_empty() {
@@ -74,9 +76,11 @@ pub fn public(attr: TokenStream, item: TokenStream) -> TokenStream {
     router::common::relocate_below_owner("public", proc_macro2::TokenStream::new(), item)
 }
 
-/// Opts a route out of controller-level `#[authorize(...)]` permissions while
-/// keeping controller-level `#[middleware(...)]`. Bare marker read by
-/// `#[controller]`; when written above the route macro it moves itself below.
+/// Opts a route out of controller-level `#[authorize(...)]` policies and
+/// permissions while keeping authentication: the route behaves like a bare
+/// `#[authorize]` (authenticated only). Controller-level `#[middleware(...)]`
+/// is still applied. Bare marker read by `#[controller]`; when written above
+/// the route macro it moves itself below.
 #[proc_macro_attribute]
 pub fn skip_authorize(attr: TokenStream, item: TokenStream) -> TokenStream {
     if !attr.is_empty() {

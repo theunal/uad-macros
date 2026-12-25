@@ -56,10 +56,9 @@ fn head_registrations_carry_middleware_and_permissions() {
         .expect("/head-secured is not registered");
 
     assert_eq!(secured.method, "HEAD");
-    assert_eq!(
-        secured.middlewares,
-        [MiddlewareKind::Auth, MiddlewareKind::Authorize]
-    );
-    assert_eq!(secured.required_permissions, [Permission::UserRead]);
+    assert_eq!(secured.middlewares, [MiddlewareKind::Auth]);
+    assert_eq!(secured.requirements.len(), 1);
+    assert_eq!(secured.requirements[0].policy, None);
+    assert_eq!(secured.requirements[0].permissions, [Permission::UserRead]);
     assert!(!secured.public);
 }

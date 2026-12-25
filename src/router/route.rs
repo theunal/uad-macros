@@ -2,7 +2,7 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::{ItemFn, LitStr};
 
-use super::authorize::{parse_permission_paths, permission_variant};
+use super::authorize::{AuthorizeArgs, parse_authorize_attr, permission_variant};
 use super::common::{
     MiddlewareKind, attr_name, is_route_attr, normalize_route_path, parse_middleware_attr,
 };
@@ -46,7 +46,8 @@ fn expand(
     // / `#[public]` attributes are still on the item here (attributes written
     // above the route macro relocate themselves below it). Consume them.
     let mut middleware_kinds: Vec<MiddlewareKind> = Vec::new();
-    let mut authorize_paths: Vec<syn::Path> = Vec::new();
+    let mut authorize_args: Vec<AuthorizeArgs> = Vec::new();
+    let mut first_authorize_attr: Option<syn::Attribute> = None;
     let mut kept_attrs: Vec<syn::Attribute> = Vec::new();
     let mut public_attr: Option<syn::Attribute> = None;
     let mut explicit_auth: Option<syn::Attribute> = None;
@@ -86,20 +87,8 @@ fn expand(
                 }
             }
             Some("authorize") => {
-                let tokens = match &a.meta {
-                    syn::Meta::List(ml) => ml.tokens.clone(),
-                    _ => proc_macro2::TokenStream::new(),
-                };
-                let has_tokens = !tokens.is_empty();
-                // Empty input has no span of its own; point at the attribute.
-                let paths = parse_permission_paths(tokens).map_err(|e| {
-                    if has_tokens {
-                        e
-                    } else {
-                        syn::Error::new_spanned(&a, e.to_string())
-                    }
-                })?;
-                authorize_paths.extend(paths);
+                authorize_args.push(parse_authorize_attr(&a)?);
+                first_authorize_attr.get_or_insert(a);
             }
             // e.g. `#[validator(...)]` must stay so it can still expand.
             _ => kept_attrs.push(a),
@@ -111,6 +100,15 @@ fn expand(
     middleware_kinds.retain(|k| seen.insert(*k));
 
     let is_public = public_attr.is_some();
+    let has_authorize = !authorize_args.is_empty();
+    if is_public && has_authorize {
+        return Err(syn::Error::new_spanned(
+            first_authorize_attr
+                .as_ref()
+                .expect("authorize arguments present"),
+            "#[public] routes cannot use #[authorize]: remove one of them",
+        ));
+    }
     if let (Some(_), Some(auth)) = (&public_attr, &explicit_auth) {
         return Err(syn::Error::new_spanned(
             auth,
@@ -118,18 +116,10 @@ fn expand(
         ));
     }
 
-    // auth_middleware is the only component that inserts the CurrentUser
-    // extension; handlers that need it without auth would fail every request.
-    let has_auth = middleware_kinds.contains(&MiddlewareKind::Auth);
-
-    if !authorize_paths.is_empty() && !has_auth {
-        return Err(syn::Error::new(
-            fn_name.span(),
-            "#[authorize(...)] requires #[middleware(auth)] on the handler or its #[controller]: \
-             the permission check reads the CurrentUser extension that only auth_middleware \
-             inserts.",
-        ));
-    }
+    // Authentication comes from explicit `#[middleware(auth)]` or from any
+    // `#[authorize...]` (which includes authentication). `CurrentUser` is only
+    // inserted when one of them protects the route.
+    let has_auth = middleware_kinds.contains(&MiddlewareKind::Auth) || has_authorize;
 
     let extracts_current_user = func.sig.inputs.iter().any(|arg| match arg {
         syn::FnArg::Typed(pat) => {
@@ -141,36 +131,57 @@ fn expand(
     if extracts_current_user && !has_auth {
         return Err(syn::Error::new(
             fn_name.span(),
-            "handler extracts CurrentUser but has no #[middleware(auth)]: the extension \
-             is only inserted by auth_middleware, so every request would fail with a \
-             missing-extension error. Add #[middleware(auth)] to the handler or its #[controller].",
+            "handler extracts CurrentUser but has no #[middleware(auth)] or #[authorize]: the \
+             extension is only inserted by the auth middleware, so every request would fail with \
+             a missing-extension error. Add #[authorize] or #[middleware(auth)] to the handler \
+             or its #[controller].",
         ));
     }
 
-    let mut perm_variants: Vec<syn::Ident> = Vec::new();
-    for p in &authorize_paths {
-        let ident = permission_variant(p).clone();
-        if !perm_variants.contains(&ident) {
-            perm_variants.push(ident);
-        }
-    }
-    if !perm_variants.is_empty() {
-        middleware_kinds.push(MiddlewareKind::Authorize);
-    }
+    // IDE navigation anchor: re-emits the original permission paths (same
+    // spans) in a compile-time-only const so Ctrl+Click reaches the enum.
+    let anchor_permission_paths: Vec<syn::Path> = authorize_args
+        .iter()
+        .flat_map(|args| args.permissions.iter().cloned())
+        .collect();
+
+    // Each `#[authorize...]` attribute becomes one `Requirement`; multiple
+    // attributes combine with AND. Permissions within one attribute are
+    // deduplicated by variant, preserving first-appearance order.
+    let requirement_tokens: Vec<_> = authorize_args
+        .iter()
+        .map(|args| {
+            let mut perm_variants: Vec<syn::Ident> = Vec::new();
+            for p in &args.permissions {
+                let ident = permission_variant(p).clone();
+                if !perm_variants.contains(&ident) {
+                    perm_variants.push(ident);
+                }
+            }
+            let perm_literals = perm_variants
+                .iter()
+                .map(|ident| quote! { crate::domain::permission::Permission::#ident });
+            let policy = match &args.policy {
+                Some(lit) => quote!(Some(#lit)),
+                None => quote!(None),
+            };
+            quote! {
+                crate::auth::Requirement {
+                    policy: #policy,
+                    permissions: &[#(#perm_literals),*],
+                }
+            }
+        })
+        .collect();
 
     let middleware_tokens: Vec<_> = middleware_kinds.iter().map(|k| k.to_tokens()).collect();
-    let perm_literals = perm_variants
-        .iter()
-        .map(|ident| quote! { crate::domain::permission::Permission::#ident });
 
     let method_ident = syn::Ident::new(&http_method.to_lowercase(), fn_name.span());
     let method_literal = LitStr::new(http_method, fn_name.span());
     let fn_name_str = fn_name.to_string();
     let state_path: syn::Path = syn::parse_quote!(std::sync::Arc<crate::state::AppState>);
 
-    // IDE navigation anchor: re-emits the original permission paths (same
-    // spans) in a compile-time-only const so Ctrl+Click reaches the enum.
-    let anchor = if authorize_paths.is_empty() {
+    let anchor = if anchor_permission_paths.is_empty() {
         quote! {}
     } else {
         quote! {
@@ -178,7 +189,7 @@ fn expand(
             #[allow(unused_imports)]
             const _: () = {
                 use crate::domain::permission::Permission;
-                let _ = ( #(#authorize_paths,)* );
+                let _ = ( #(#anchor_permission_paths,)* );
             };
         }
     };
@@ -252,8 +263,8 @@ fn expand(
                 method: #method_literal,
                 path: #path,
                 method_router_fn: #method_router_fn_name,
+                requirements: &[#(#requirement_tokens),*],
                 middlewares: &[#(#middleware_tokens),*],
-                required_permissions: &[#(#perm_literals),*],
                 public: #is_public,
             }
         }

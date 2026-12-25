@@ -1,28 +1,27 @@
 #![allow(unused)]
+include!("../support/app.rs");
 
-#[uad_macros::controller("/admin")]
-#[uad_macros::authorize(Permission::AdminAccess)]
-mod missing_auth {
-    use uad_macros::*;
-
-    #[get]
-    async fn dashboard() {}
-}
-
-#[uad_macros::controller("/empty")]
-#[uad_macros::middleware(auth)]
-#[uad_macros::authorize()]
-mod empty_permissions {
+#[uad_macros::controller("/bad")]
+#[uad_macros::authorize(Role::Admin)]
+mod not_a_permission {
     use uad_macros::*;
 
     #[get]
     async fn index() {}
 }
 
-#[uad_macros::controller("/bad")]
-#[uad_macros::middleware(auth)]
-#[uad_macros::authorize(Role::Admin)]
-mod not_a_permission {
+#[uad_macros::controller("/empty-policy")]
+#[uad_macros::authorize("")]
+mod empty_policy_name {
+    use uad_macros::*;
+
+    #[get]
+    async fn index() {}
+}
+
+#[uad_macros::controller("/two-policies")]
+#[uad_macros::authorize("a", "b")]
+mod two_policy_names {
     use uad_macros::*;
 
     #[get]

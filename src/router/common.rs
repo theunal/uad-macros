@@ -22,7 +22,6 @@ pub fn has_attr(attrs: &[Attribute], name: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MiddlewareKind {
     Auth,
-    Authorize,
     Logging,
     RateLimit(u32),
     Cors,
@@ -143,7 +142,6 @@ impl MiddlewareKind {
     pub fn to_tokens(self) -> TokenStream {
         match self {
             Self::Auth => quote! { crate::routing::MiddlewareKind::Auth },
-            Self::Authorize => quote! { crate::routing::MiddlewareKind::Authorize },
             Self::Logging => quote! { crate::routing::MiddlewareKind::Logging },
             Self::RateLimit(limit) => {
                 let limit = Literal::u32_unsuffixed(limit);
@@ -158,7 +156,6 @@ impl MiddlewareKind {
     pub fn to_attr_tokens(self) -> TokenStream {
         match self {
             Self::Auth => quote!(auth),
-            Self::Authorize => quote!(authorize),
             Self::Logging => quote!(logging),
             Self::RateLimit(limit) => {
                 let limit = Literal::u32_unsuffixed(limit);
@@ -547,24 +544,10 @@ mod tests {
     }
 
     #[test]
-    fn authorize_kind_renders_the_authorize_marker() {
-        // Only the macro adds this kind; it is not accepted in #[middleware] and
-        // therefore has no round-trip test.
-        assert_eq!(
-            MiddlewareKind::Authorize.to_attr_tokens().to_string(),
-            quote!(authorize).to_string()
-        );
-    }
-
-    #[test]
     fn middleware_kind_to_tokens_emits_routing_paths() {
         assert_eq!(
             MiddlewareKind::Auth.to_tokens().to_string(),
             quote!(crate::routing::MiddlewareKind::Auth).to_string()
-        );
-        assert_eq!(
-            MiddlewareKind::Authorize.to_tokens().to_string(),
-            quote!(crate::routing::MiddlewareKind::Authorize).to_string()
         );
         assert_eq!(
             MiddlewareKind::Logging.to_tokens().to_string(),
