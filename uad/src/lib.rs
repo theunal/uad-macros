@@ -8,6 +8,7 @@
 
 pub mod auth;
 pub mod error;
+pub mod openapi;
 pub mod routing;
 pub mod state;
 pub mod validation;

@@ -743,6 +743,29 @@ The macros reject, among others:
 - `#[validator]` with malformed arguments or naming a parameter that does
   not exist.
 
+## OpenAPI export
+
+`uad::openapi::OpenApi::from_inventory(title, version)` produces a minimal
+OpenAPI 3.1 document from the route registrations with **no extra handler
+annotations**: the route/controller macros already record the HTTP method and
+full (prefixed) path in each `inventory` entry, so `#[get("/list")]` inside
+`#[controller("/api/v1")]` appears as `GET /api/v1/list`.
+
+```rust
+use uad::openapi::OpenApi;
+
+#[get("/openapi.json")]
+pub async fn openapi() -> uad::axum::Json<OpenApi> {
+    uad::axum::Json(OpenApi::from_inventory("My API", "1.0"))
+}
+
+let dump: String = OpenApi::from_inventory("My API", "1.0").to_json();
+```
+
+Each path gets a `responses` entry (`200 OK`) for every registered method. This
+is intentionally minimal — request/response schemas, descriptions and examples
+need type metadata (planned via `utoipa` integration).
+
 ## Tests
 
 `cargo test --workspace` runs every suite; the integration tests live in
