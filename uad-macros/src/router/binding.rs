@@ -1,65 +1,176 @@
 use quote::quote;
 use syn::punctuated::Punctuated;
-use syn::{FnArg, Meta, Pat, Token, Type};
+use syn::{FnArg, Ident, Meta, Pat, ReturnType, Token, Type};
 
 use super::common::attr_name;
 
-/// Reads the `#[query]` / `#[path]` / `#[auth]` marker on each parameter,
-/// wraps the parameter type in the matching Axum extractor and removes the
-/// marker. Returns `true` when `#[auth]` was seen (the route needs auth).
+/// Reads the `#[query]` / `#[path]` / `#[auth]` / `#[body]` marker on each
+/// parameter, wraps the parameter in the matching Axum extractor (both the
+/// pattern and the type) and removes the marker. `#[body]` parameters move to
+/// the end of the list so the body-consuming extractor stays last. Returns
+/// `true` when `#[auth]` was seen (the route needs authentication).
 pub fn transform_inputs(inputs: &mut Punctuated<FnArg, Token![,]>) -> syn::Result<bool> {
     let mut has_auth_marker = false;
 
-    for input in inputs.iter_mut() {
-        let FnArg::Typed(pat_type) = input else {
-            continue;
-        };
+    let mut kept: Vec<FnArg> = Vec::new();
+    let mut body_args: Vec<FnArg> = Vec::new();
 
-        let mut found: Option<(usize, String)> = None;
-        for (i, attr) in pat_type.attrs.iter().enumerate() {
-            if let Some(name) = attr_name(attr)
-                && matches!(name.as_str(), "query" | "path" | "auth")
-            {
-                if found.is_some() {
+    for arg in std::mem::take(inputs) {
+        match arg {
+            FnArg::Typed(mut pat_type) => {
+                let mut found: Option<(usize, String)> = None;
+                for (i, attr) in pat_type.attrs.iter().enumerate() {
+                    if let Some(name) = attr_name(attr)
+                        && matches!(name.as_str(), "query" | "path" | "auth" | "body")
+                    {
+                        if found.is_some() {
+                            return Err(syn::Error::new_spanned(
+                                attr,
+                                "a parameter can carry at most one of \
+                                 #[query], #[path], #[auth], #[body]",
+                            ));
+                        }
+                        found = Some((i, name));
+                    }
+                }
+
+                let Some((idx, name)) = found else {
+                    kept.push(FnArg::Typed(pat_type));
+                    continue;
+                };
+
+                let attr = &pat_type.attrs[idx];
+                if !matches!(attr.meta, Meta::Path(_)) {
                     return Err(syn::Error::new_spanned(
                         attr,
-                        "a parameter can carry at most one of #[query], #[path], #[auth]",
+                        format!("#[{name}] takes no arguments"),
                     ));
                 }
-                found = Some((i, name));
-            }
-        }
-        let Some((idx, name)) = found else { continue };
+                if !matches!(&*pat_type.pat, Pat::Ident(_)) {
+                    return Err(syn::Error::new_spanned(
+                        &*pat_type.pat,
+                        format!("#[{name}] requires a simple binding, e.g. #[{name}] value: Type"),
+                    ));
+                }
 
-        let attr = &pat_type.attrs[idx];
-        if !matches!(attr.meta, Meta::Path(_)) {
-            return Err(syn::Error::new_spanned(
-                attr,
-                format!("#[{name}] takes no arguments"),
-            ));
-        }
-        if !matches!(&*pat_type.pat, Pat::Ident(_)) {
-            return Err(syn::Error::new_spanned(
-                &*pat_type.pat,
-                format!("#[{name}] requires a simple binding, e.g. #[{name}] value: Type"),
-            ));
-        }
+                let is_body = name == "body";
+                if is_body && !body_args.is_empty() {
+                    return Err(syn::Error::new_spanned(
+                        attr,
+                        "a handler can have at most one #[body] parameter",
+                    ));
+                }
 
-        let inner = pat_type.ty.clone();
-        let wrapped: Type = match name.as_str() {
-            "query" => syn::parse2(quote!(::uad::axum::extract::Query<#inner>))?,
-            "path" => syn::parse2(quote!(::uad::axum::extract::Path<#inner>))?,
-            "auth" => {
-                has_auth_marker = true;
-                syn::parse2(quote!(::uad::axum::Extension<#inner>))?
+                // Wrap both the pattern (`Query(q)`) and the type (`Query<T>`)
+                // so the binding holds the extractor's inner value, matching
+                // idiomatic Axum and keeping `#[validator]` parameter names valid.
+                let extractor: proc_macro2::TokenStream = match name.as_str() {
+                    "query" => quote!(::uad::axum::extract::Query),
+                    "path" => quote!(::uad::axum::extract::Path),
+                    "auth" => {
+                        has_auth_marker = true;
+                        quote!(::uad::axum::Extension)
+                    }
+                    "body" => quote!(::uad::axum::Json),
+                    _ => unreachable!(),
+                };
+
+                let inner_pat: Pat = (*pat_type.pat).clone();
+                let inner_ty: Type = (*pat_type.ty).clone();
+                let wrapped_pat: Pat = syn::parse::Parser::parse2(
+                    syn::Pat::parse_multi,
+                    quote!(#extractor(#inner_pat)),
+                )?;
+                let wrapped_ty: Type = syn::parse2(quote!(#extractor<#inner_ty>))?;
+                *pat_type.pat = wrapped_pat;
+                *pat_type.ty = wrapped_ty;
+                pat_type.attrs.remove(idx);
+
+                if is_body {
+                    body_args.push(FnArg::Typed(pat_type));
+                } else {
+                    kept.push(FnArg::Typed(pat_type));
+                }
             }
-            _ => unreachable!(),
-        };
-        *pat_type.ty = wrapped;
-        pat_type.attrs.remove(idx);
+            receiver => kept.push(receiver),
+        }
     }
 
+    kept.extend(body_args);
+    *inputs = kept.into_iter().collect();
+
     Ok(has_auth_marker)
+}
+
+/// Returns the payload type `T` when the function returns `ApiResult<T>`
+/// (last path segment `ApiResult` with exactly one type argument), otherwise
+/// `None`.
+pub fn api_result_payload(output: &ReturnType) -> Option<Type> {
+    let ReturnType::Type(_, ty) = output else {
+        return None;
+    };
+    let Type::Path(type_path) = &**ty else {
+        return None;
+    };
+    let last = type_path.path.segments.last()?;
+    if last.ident != "ApiResult" {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
+        return None;
+    };
+    if args.args.len() != 1 {
+        return None;
+    }
+    let syn::GenericArgument::Type(inner) = &args.args[0] else {
+        return None;
+    };
+    Some(inner.clone())
+}
+
+/// Generates a hidden wrapper that adapts an `ApiResult<T>` handler into an
+/// axum handler returning `Result<Json<T>, ApiError>`.
+///
+/// The wrapper takes the same extractors (with synthetic `__arg0`, `__arg1`,
+/// … names), forwards them to the inner handler, and maps `Ok(T)` to
+/// `Ok(Json(T))`. This keeps `Ok(...)` and `?` ergonomics inside the handler
+/// while producing JSON on the wire.
+pub fn json_wrapper(
+    fn_name: &Ident,
+    inputs: &Punctuated<FnArg, Token![,]>,
+    payload: &Type,
+) -> syn::Result<(Ident, proc_macro2::TokenStream)> {
+    let wrapper_name = Ident::new(
+        &format!("__uad_json_{fn_name}"),
+        proc_macro2::Span::call_site(),
+    );
+
+    let mut wrapper_params: Vec<FnArg> = Vec::new();
+    let mut forward: Vec<Ident> = Vec::new();
+    for (i, arg) in inputs.iter().enumerate() {
+        let FnArg::Typed(pat_type) = arg else {
+            return Err(syn::Error::new_spanned(
+                arg,
+                "a route handler cannot have a receiver",
+            ));
+        };
+        let ident = Ident::new(&format!("__arg{i}"), proc_macro2::Span::call_site());
+        let ty = &pat_type.ty;
+        wrapper_params.push(syn::parse_quote!(#ident: #ty));
+        forward.push(ident);
+    }
+
+    let wrapper = quote! {
+        #[doc(hidden)]
+        async fn #wrapper_name(#(#wrapper_params),*) -> ::core::result::Result<::uad::axum::Json<#payload>, ::uad::error::ApiError> {
+            match #fn_name(#(#forward),*).await {
+                ::core::result::Result::Ok(value) => ::core::result::Result::Ok(::uad::axum::Json(value)),
+                ::core::result::Result::Err(err) => ::core::result::Result::Err(err),
+            }
+        }
+    };
+
+    Ok((wrapper_name, wrapper))
 }
 
 #[cfg(test)]
@@ -75,20 +186,32 @@ mod tests {
         .unwrap()
     }
 
-    fn ty_string(func: &ItemFn) -> String {
-        let FnArg::Typed(pat_type) = &func.sig.inputs[0] else {
+    fn ty_string(func: &ItemFn, idx: usize) -> String {
+        let FnArg::Typed(pat_type) = &func.sig.inputs[idx] else {
             panic!("expected typed arg");
         };
         let ty = &pat_type.ty;
         quote!(#ty).to_string()
     }
 
+    fn pat_string(func: &ItemFn, idx: usize) -> String {
+        let FnArg::Typed(pat_type) = &func.sig.inputs[idx] else {
+            panic!("expected typed arg");
+        };
+        let pat = &pat_type.pat;
+        quote!(#pat).to_string()
+    }
+
     #[test]
-    fn query_marker_wraps_in_query_extractor() {
+    fn query_marker_wraps_pattern_and_type() {
         let mut func = parse_fn(quote!(#[query] q: Search));
         assert!(!transform_inputs(&mut func.sig.inputs).unwrap());
         assert_eq!(
-            ty_string(&func),
+            pat_string(&func, 0),
+            quote!(::uad::axum::extract::Query(q)).to_string()
+        );
+        assert_eq!(
+            ty_string(&func, 0),
             quote!(::uad::axum::extract::Query<Search>).to_string()
         );
         let FnArg::Typed(pat_type) = &func.sig.inputs[0] else {
@@ -98,11 +221,15 @@ mod tests {
     }
 
     #[test]
-    fn path_marker_wraps_in_path_extractor() {
+    fn path_marker_wraps_pattern_and_type() {
         let mut func = parse_fn(quote!(#[path] id: i32));
         assert!(!transform_inputs(&mut func.sig.inputs).unwrap());
         assert_eq!(
-            ty_string(&func),
+            pat_string(&func, 0),
+            quote!(::uad::axum::extract::Path(id)).to_string()
+        );
+        assert_eq!(
+            ty_string(&func, 0),
             quote!(::uad::axum::extract::Path<i32>).to_string()
         );
     }
@@ -112,7 +239,11 @@ mod tests {
         let mut func = parse_fn(quote!(#[auth] user: CurrentUser));
         assert!(transform_inputs(&mut func.sig.inputs).unwrap());
         assert_eq!(
-            ty_string(&func),
+            pat_string(&func, 0),
+            quote!(::uad::axum::Extension(user)).to_string()
+        );
+        assert_eq!(
+            ty_string(&func, 0),
             quote!(::uad::axum::Extension<CurrentUser>).to_string()
         );
     }
@@ -122,9 +253,38 @@ mod tests {
         let mut func = parse_fn(quote!(#[auth] principal: Principal));
         assert!(transform_inputs(&mut func.sig.inputs).unwrap());
         assert_eq!(
-            ty_string(&func),
+            ty_string(&func, 0),
             quote!(::uad::axum::Extension<Principal>).to_string()
         );
+    }
+
+    #[test]
+    fn body_marker_wraps_in_json_and_moves_last() {
+        let mut func = parse_fn(quote!(
+            #[body] body: CreateUser,
+            State(state): State<AppState>
+        ));
+        assert!(!transform_inputs(&mut func.sig.inputs).unwrap());
+        // The State parameter stays first; the body parameter is moved last.
+        assert_eq!(ty_string(&func, 0), quote!(State<AppState>).to_string());
+        assert_eq!(
+            pat_string(&func, 1),
+            quote!(::uad::axum::Json(body)).to_string()
+        );
+        assert_eq!(
+            ty_string(&func, 1),
+            quote!(::uad::axum::Json<CreateUser>).to_string()
+        );
+    }
+
+    #[test]
+    fn multiple_body_parameters_are_rejected() {
+        let mut func = parse_fn(quote!(
+            #[body] first: CreateUser,
+            #[body] second: OtherUser
+        ));
+        let err = transform_inputs(&mut func.sig.inputs).unwrap_err();
+        assert!(err.to_string().contains("at most one #[body]"), "{err}");
     }
 
     #[test]
@@ -132,7 +292,7 @@ mod tests {
         let mut func = parse_fn(quote!(#[uad_macros::path] id: u64));
         assert!(!transform_inputs(&mut func.sig.inputs).unwrap());
         assert_eq!(
-            ty_string(&func),
+            ty_string(&func, 0),
             quote!(::uad::axum::extract::Path<u64>).to_string()
         );
     }
@@ -167,6 +327,7 @@ mod tests {
             quote!(#[query(foo)] q: Search),
             quote!(#[path(a = "b")] id: i32),
             quote!(#[auth()] user: CurrentUser),
+            quote!(#[body(x)] body: CreateUser),
         ] {
             let mut func = parse_fn(input);
             let err = transform_inputs(&mut func.sig.inputs).unwrap_err();
@@ -180,6 +341,7 @@ mod tests {
             quote!(#[path] User { id }: User),
             quote!(#[query] (a, b): (i32, i32)),
             quote!(#[auth] _: CurrentUser),
+            quote!(#[body] User { name }: User),
         ] {
             let mut func = parse_fn(input);
             let err = transform_inputs(&mut func.sig.inputs).unwrap_err();
@@ -196,7 +358,7 @@ mod tests {
         let err = transform_inputs(&mut func.sig.inputs).unwrap_err();
         assert!(
             err.to_string()
-                .contains("at most one of #[query], #[path], #[auth]"),
+                .contains("at most one of #[query], #[path], #[auth], #[body]"),
             "{err}"
         );
     }
@@ -205,7 +367,7 @@ mod tests {
     fn missing_marker_leaves_type_alone() {
         let mut func = parse_fn(quote!(id: i32));
         assert!(!transform_inputs(&mut func.sig.inputs).unwrap());
-        assert_eq!(ty_string(&func), quote!(i32).to_string());
+        assert_eq!(ty_string(&func, 0), quote!(i32).to_string());
     }
 
     #[test]
@@ -216,29 +378,61 @@ mod tests {
             #[query] q: Search
         ));
         assert!(!transform_inputs(&mut func.sig.inputs).unwrap());
-        let FnArg::Typed(state_arg) = &func.sig.inputs[0] else {
-            unreachable!()
-        };
-        let state_ty = &state_arg.ty;
+        assert_eq!(ty_string(&func, 0), quote!(State<AppState>).to_string());
         assert_eq!(
-            quote!(#state_ty).to_string(),
-            quote!(State<AppState>).to_string()
-        );
-        let FnArg::Typed(path_arg) = &func.sig.inputs[1] else {
-            unreachable!()
-        };
-        let path_ty = &path_arg.ty;
-        assert_eq!(
-            quote!(#path_ty).to_string(),
+            ty_string(&func, 1),
             quote!(::uad::axum::extract::Path<i32>).to_string()
         );
-        let FnArg::Typed(query_arg) = &func.sig.inputs[2] else {
-            unreachable!()
-        };
-        let query_ty = &query_arg.ty;
         assert_eq!(
-            quote!(#query_ty).to_string(),
+            ty_string(&func, 2),
             quote!(::uad::axum::extract::Query<Search>).to_string()
         );
+    }
+
+    fn payload(output: ReturnType) -> Option<String> {
+        api_result_payload(&output).map(|t| quote!(#t).to_string())
+    }
+
+    #[test]
+    fn api_result_payload_detects_bare_and_qualified() {
+        assert_eq!(
+            payload(syn::parse_quote!(-> ApiResult<UserDto>)),
+            Some(quote!(UserDto).to_string())
+        );
+        assert_eq!(
+            payload(syn::parse_quote!(-> uad::ApiResult<UserDto>)),
+            Some(quote!(UserDto).to_string())
+        );
+    }
+
+    #[test]
+    fn api_result_payload_ignores_other_returns() {
+        assert_eq!(payload(syn::parse_quote!(-> Json<UserDto>)), None);
+        assert_eq!(payload(syn::parse_quote!(-> &'static str)), None);
+        assert_eq!(
+            payload(syn::parse_quote!(-> Result<Json<UserDto>, ApiError>)),
+            None
+        );
+        assert_eq!(payload(ReturnType::Default), None);
+    }
+
+    #[test]
+    fn json_wrapper_forwards_arguments_and_wraps_ok() {
+        let func = parse_fn(quote!(
+            #[body] body: CreateUser,
+            State(state): State<AppState>
+        ));
+        let mut inputs = func.sig.inputs.clone();
+        transform_inputs(&mut inputs).unwrap();
+        let payload: Type = syn::parse_quote!(UserDto);
+        let (wrapper, tokens) =
+            json_wrapper(&syn::parse_quote!(create_user), &inputs, &payload).unwrap();
+        let rendered = tokens.to_string();
+        assert_eq!(wrapper.to_string(), "__uad_json_create_user");
+        // Forwards both args by their synthetic names and wraps Ok in Json.
+        assert!(rendered.contains("__arg0"), "{rendered}");
+        assert!(rendered.contains("__arg1"), "{rendered}");
+        assert!(rendered.contains("Json"), "{rendered}");
+        assert!(rendered.contains("UserDto"), "{rendered}");
     }
 }

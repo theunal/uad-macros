@@ -96,8 +96,22 @@ fn expand(
     }
     func.attrs = kept_attrs;
 
-    // Wrap #[query]/#[path]/#[auth] parameters in their Axum extractors.
+    // Wrap #[query]/#[path]/#[auth]/#[body] parameters in their Axum extractors.
     let has_auth_marker = super::binding::transform_inputs(&mut func.sig.inputs)?;
+
+    // If the handler returns ApiResult<T>, generate a hidden JSON wrapper so
+    // `Ok(T)` is serialized as JSON on the wire while the handler itself keeps
+    // its `Ok(...)` / `?` ergonomics.
+    let mut json_wrapper_tokens = proc_macro2::TokenStream::new();
+    let handler_name = match super::binding::api_result_payload(&func.sig.output) {
+        Some(payload) => {
+            let (wrapper_name, wrapper_tokens) =
+                super::binding::json_wrapper(&fn_name, &func.sig.inputs, &payload)?;
+            json_wrapper_tokens = wrapper_tokens;
+            wrapper_name
+        }
+        None => fn_name.clone(),
+    };
 
     let mut seen = std::collections::HashSet::new();
     middleware_kinds.retain(|k| seen.insert(*k));
@@ -202,6 +216,7 @@ fn expand(
     Ok(quote! {
         #anchor
         #func
+        #json_wrapper_tokens
 
         #[doc(hidden)]
         fn #method_router_fn_name() -> ::uad::axum::routing::MethodRouter<#state_path> {
@@ -260,7 +275,7 @@ fn expand(
                     );
                 }
             }
-            ::uad::axum::routing::#method_ident(#fn_name)
+            ::uad::axum::routing::#method_ident(#handler_name)
         }
 
         #[doc(hidden)]

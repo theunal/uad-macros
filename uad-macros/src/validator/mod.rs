@@ -15,13 +15,23 @@ pub fn validator_impl(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }
 
+    let returns_result = matches!(
+        &func.sig.output,
+        syn::ReturnType::Type(_, ty) if result_like(ty)
+    );
+
     let mut calls = Vec::new();
     for (validator, params) in &input.checks {
         let validator_path = validator_expression(validator);
         for param in params {
+            let early_return = if returns_result {
+                quote! { return ::core::result::Result::Err(::core::convert::Into::into(e)); }
+            } else {
+                quote! { return ::core::convert::Into::into(e); }
+            };
             calls.push(quote! {
                 if let Err(e) = ::uad::validation::validate_entity(&#validator_path, &#param) {
-                    return ::core::convert::Into::into(e);
+                    #early_return
                 }
             });
         }
@@ -87,6 +97,19 @@ fn collect_bindings(pat: &Pat, out: &mut Vec<String>) {
         Pat::Or(p) => p.cases.iter().for_each(|case| collect_bindings(case, out)),
         _ => {}
     }
+}
+
+/// True when the return type is `Result<_, _>` or `ApiResult<_>` (both are
+/// `Result`-shaped), so the injected early return can use `Err(...)`.
+fn result_like(ty: &syn::Type) -> bool {
+    let syn::Type::Path(type_path) = ty else {
+        return false;
+    };
+    type_path
+        .path
+        .segments
+        .last()
+        .is_some_and(|s| s.ident == "Result" || s.ident == "ApiResult")
 }
 
 /// Parsed `#[validator(...)]` arguments: one or more `(Validator, param...)`
