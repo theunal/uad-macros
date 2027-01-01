@@ -1,0 +1,5 @@
+error: handler extracts CurrentUser (or uses #[auth]) but has no #[middleware(auth)] or #[authorize]: the extension is only inserted by the auth middleware, so every request would fail with a missing-extension error. Add #[authorize] or #[middleware(auth)] to the handler or its #[controller].
+ --> tests/ui/binding_auth_without_auth.rs:5:10
+  |
+5 | async fn me(#[auth] user: CurrentUser) {}
+  |          ^^

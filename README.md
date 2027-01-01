@@ -248,6 +248,50 @@ is also emitted that re-emits the original permission paths (short or fully
 qualified), so IDE "go to definition" inside the attribute still lands on the
 enum.
 
+### Model binding (`#[query]`, `#[path]`, `#[auth]`)
+
+Route macros also read parameter attributes and wrap the parameter type in the
+matching Axum extractor:
+
+```rust
+#[get("/users/{id}")]
+#[authorize(Permission::UserRead)]
+pub async fn get_user(
+    state: State<Arc<AppState>>,      // explicit extractor: unchanged
+    #[path] id: i32,                  // -> Path<i32>
+    #[query] q: SearchParams,         // -> Query<SearchParams>
+    #[auth] user: CurrentUser,        // -> Extension<CurrentUser>
+) -> Json<UserDto> {
+    let id = id.0;
+    let q = q.0;
+    let user = user.0;
+    // ...
+}
+```
+
+| Marker | Transformation | Requirement |
+|---|---|---|
+| `#[query] name: T` | `name: Query<T>` | `T: Deserialize` |
+| `#[path] name: T` | `name: Path<T>` | `T: Deserialize` |
+| `#[auth] name: T` | `name: Extension<T>` | `T: Clone + Send + Sync + 'static`; marks the route as needing auth |
+
+Rules and diagnostics:
+
+- Markers are bare (`#[query]`, not `#[query(...)]`); arguments are a compile
+  error: `#[query] takes no arguments`.
+- A parameter can carry at most one marker: `a parameter can carry at most one
+  of #[query], #[path], #[auth]`.
+- The binding must be a simple name (`#[path] id: i32`); destructuring like
+  `#[path] Item { id }: Item` is rejected with `#[path] requires a simple
+  binding, e.g. #[path] value: Type`.
+- `Query`, `Path` and `Extension` all implement `FromRequestParts`, so there is
+  no ordering restriction in this phase; explicit `State<…>`/`Extension<…>`
+  extractors keep working unchanged.
+- `#[auth]` triggers the same "auth required" check as extracting
+  `CurrentUser`: the handler needs `#[authorize]` or `#[middleware(auth)]` on
+  the route or its controller, regardless of the bound type's name.
+- The bound variable is the extractor wrapper (`id.0`, `q.0`, `user.0`).
+
 ### `#[controller("/prefix")]`
 
 A module-level macro for an **inline** module (`mod name { … }`).
@@ -677,12 +721,12 @@ Ubuntu 26.04 runners.
 
 | Suite | Tests | What it covers |
 |---|---|---|
-| `uad-macros/src/router/common.rs`, `authorize.rs`, `validator/mod.rs` (unit) | 43 | Path normalization/joining, route-shape conflict rules, attribute detection and marker relocation, middleware list/kind parsing/emission (including parameters), `#[authorize]` policy/permission argument parsing, short and fully qualified permission path parsing, validator argument parsing (single/multiple parameters, grouped checks, malformed input), binding walk and parameter diagnostics. |
-| `uad/tests/routes.rs` | 49 | Full expansion against the `uad` runtime: controller prefixes and normalization, middleware/authorize propagation, middleware lists and parameterized entries, multiple controller attributes, public opt-out, deduplication, cfg-gated duplicates, trailing-slash distinction, short/fully qualified permission paths and cross-spelling deduplication, named policies and bare `#[authorize]`, policy-specific/global `on_forbidden`, 401/403 bodies, controller + route AND checks, `#[skip_authorize]` auth retention, undefined-policy startup panic, `#[authorize]` above/below the route macro, registered `method` metadata, GET/POST/PUT/DELETE/PATCH/OPTIONS routing. |
+| `uad-macros/src/router/common.rs`, `authorize.rs`, `binding.rs`, `validator/mod.rs` (unit) | 55 | Path normalization/joining, route-shape conflict rules, attribute detection and marker relocation, middleware list/kind parsing/emission (including parameters), model-binding marker transformation and diagnostics, `#[authorize]` policy/permission argument parsing, short and fully qualified permission path parsing, validator argument parsing (single/multiple parameters, grouped checks, malformed input), binding walk and parameter diagnostics. |
+| `uad/tests/routes.rs` | 50 | Full expansion against the `uad` runtime: controller prefixes and normalization, middleware/authorize propagation, middleware lists and parameterized entries, multiple controller attributes, public opt-out, deduplication, cfg-gated duplicates, trailing-slash distinction, short/fully qualified permission paths and cross-spelling deduplication, named policies and bare `#[authorize]`, policy-specific/global `on_forbidden`, 401/403 bodies, controller + route AND checks, `#[skip_authorize]` auth retention, undefined-policy startup panic, `#[authorize]` above/below the route macro, registered `method` metadata, GET/POST/PUT/DELETE/PATCH/OPTIONS routing. |
 | `uad/tests/head.rs` | 3 | `#[head]` routes answer `HEAD` requests through the shared router, reject other methods, carry their middleware/permissions and record `method = "HEAD"`. |
 | `uad/tests/conflicts.rs` | 2 | Duplicate routes in different modules and in different controllers panic when the method router is built, with both paths, the conflict count and the current handler in the message. |
 | `uad/tests/validator.rs` | 17 | `#[validator]` injection on sync/async functions, destructured/struct/tuple/slice/paren/subpattern/reference parameters, trailing comma, several parameters per validator, several validators in one attribute (order and error), parenthesized first check, stacked attributes, route macro combination and generic validator paths. |
-| `uad/tests/ui.rs` | 30 fixtures | Trybuild compile-fail snapshots for the diagnostics above. |
+| `uad/tests/ui.rs` | 34 fixtures | Trybuild compile-fail snapshots for the diagnostics above. |
 
 The `include!("support/app.rs")` resolves relative to the test source file.
 `uad/tests/support/app.rs` defines only the application-owned stand-in types

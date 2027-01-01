@@ -96,6 +96,9 @@ fn expand(
     }
     func.attrs = kept_attrs;
 
+    // Wrap #[query]/#[path]/#[auth] parameters in their Axum extractors.
+    let has_auth_marker = super::binding::transform_inputs(&mut func.sig.inputs)?;
+
     let mut seen = std::collections::HashSet::new();
     middleware_kinds.retain(|k| seen.insert(*k));
 
@@ -128,13 +131,14 @@ fn expand(
         }
         syn::FnArg::Receiver(_) => false,
     });
-    if extracts_current_user && !has_auth {
+    let needs_auth = extracts_current_user || has_auth_marker;
+    if needs_auth && !has_auth {
         return Err(syn::Error::new(
             fn_name.span(),
-            "handler extracts CurrentUser but has no #[middleware(auth)] or #[authorize]: the \
-             extension is only inserted by the auth middleware, so every request would fail with \
-             a missing-extension error. Add #[authorize] or #[middleware(auth)] to the handler \
-             or its #[controller].",
+            "handler extracts CurrentUser (or uses #[auth]) but has no #[middleware(auth)] or \
+             #[authorize]: the extension is only inserted by the auth middleware, so every \
+             request would fail with a missing-extension error. Add #[authorize] or \
+             #[middleware(auth)] to the handler or its #[controller].",
         ));
     }
 

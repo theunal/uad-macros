@@ -1,0 +1,5 @@
+error: #[path] requires a simple binding, e.g. #[path] value: Type
+ --> tests/ui/binding_path_destructure.rs:9:23
+  |
+9 | async fn item(#[path] Item { id }: Item) {}
+  |                       ^^^^^^^^^^^

@@ -1,4 +1,4 @@
-error: handler extracts CurrentUser but has no #[middleware(auth)] or #[authorize]: the extension is only inserted by the auth middleware, so every request would fail with a missing-extension error. Add #[authorize] or #[middleware(auth)] to the handler or its #[controller].
+error: handler extracts CurrentUser (or uses #[auth]) but has no #[middleware(auth)] or #[authorize]: the extension is only inserted by the auth middleware, so every request would fail with a missing-extension error. Add #[authorize] or #[middleware(auth)] to the handler or its #[controller].
  --> tests/ui/current_user_without_auth_standalone.rs:7:10
   |
 7 | async fn me(Extension(_user): Extension<CurrentUser>) {}

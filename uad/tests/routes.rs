@@ -525,6 +525,36 @@ async fn authorize_only() -> &'static str {
     "authorize-only"
 }
 
+#[derive(serde::Deserialize)]
+struct BindingSearch {
+    #[serde(default)]
+    verbose: bool,
+}
+
+#[uad_macros::get("/binding/{id}")]
+#[uad_macros::authorize(Permission::UserRead)]
+async fn binding_all(
+    #[path] id: i32,
+    #[query] q: BindingSearch,
+    #[auth] user: CurrentUser,
+) -> &'static str {
+    if id.0 == 42 && q.0.verbose && !user.0.is_admin {
+        "42:true:false"
+    } else {
+        "binding:all"
+    }
+}
+
+#[uad_macros::get("/binding-auth")]
+#[uad_macros::middleware(auth)]
+async fn binding_auth_only(#[auth] user: CurrentUser) -> &'static str {
+    if user.0.is_admin {
+        "binding:admin"
+    } else {
+        "binding:user"
+    }
+}
+
 #[uad_macros::controller("/policy")]
 #[uad_macros::authorize("my_policy")]
 mod policy_controller {
@@ -662,6 +692,8 @@ async fn registers_every_route_exactly_once() {
             "auth:named-perm",
             "authorize-only",
             "bare_outside",
+            "binding:admin",
+            "binding:all",
             "dedupe:index",
             "distinct:no-slash",
             "distinct:slash",
@@ -1222,6 +1254,36 @@ async fn fully_qualified_and_short_permissions_deduplicate_by_variant() {
             perm(&[Permission::UserRead, Permission::UserWrite]),
         ]
     );
+}
+
+#[tokio::test]
+async fn model_binding_extractors_work_end_to_end() {
+    let user = Some(CurrentUser {
+        permissions: vec![Permission::UserRead],
+        is_admin: false,
+    });
+    let (status, body) = respond(
+        test_auth_with(user),
+        Method::GET,
+        "/binding/42?verbose=true",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "42:true:false");
+
+    // #[auth] with #[middleware(auth)] authenticates without running a policy.
+    let app = crate::build_router();
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/binding-auth")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&body[..], b"binding:admin");
 }
 
 type TestAuth = Arc<Authorization<CurrentUser, Permission>>;

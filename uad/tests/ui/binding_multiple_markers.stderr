@@ -1,0 +1,5 @@
+error: a parameter can carry at most one of #[query], #[path], #[auth]
+ --> tests/ui/binding_multiple_markers.rs:5:25
+  |
+5 | async fn items(#[query] #[path] value: String) {}
+  |                         ^^^^^^^
