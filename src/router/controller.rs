@@ -7,7 +7,7 @@ use syn::{Attribute, ItemFn, ItemMod, LitStr};
 
 use super::authorize::{parse_permission_paths, permission_variant};
 use super::common::{
-    MiddlewareKind, attr_name, attr_name_is, has_attr, is_route_attr, join_paths,
+    MiddlewareKind, ROUTE_MACROS, attr_name, attr_name_is, has_attr, is_route_attr, join_paths,
     normalize_route_path, parse_middleware_attr, route_shape,
 };
 
@@ -266,6 +266,32 @@ fn process_submodule(
     }
 }
 
+/// `#[cfg_attr(..., get("/x"))]` would only expand after this controller
+/// copied prefixes and rules, so the route would register unprefixed and
+/// unprotected. Nested `#[cfg_attr(all(), cfg_attr(all(), get("/x")))]` has the
+/// same problem, so walk the whole attribute tree. Reject it instead.
+fn cfg_attr_contains_route(attr: &Attribute) -> bool {
+    attr.path().is_ident("cfg_attr") && carries_route(&attr.meta)
+}
+
+fn carries_route(meta: &syn::Meta) -> bool {
+    use syn::{Meta, Token, punctuated::Punctuated};
+
+    if meta.path().is_ident("cfg_attr") {
+        let Meta::List(list) = meta else {
+            return false;
+        };
+        return list
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .is_ok_and(|items| items.iter().skip(1).any(carries_route));
+    }
+
+    meta.path()
+        .segments
+        .last()
+        .is_some_and(|s| ROUTE_MACROS.contains(&s.ident.to_string().as_str()))
+}
+
 fn process_fn(
     func: &mut ItemFn,
     prefix: &str,
@@ -274,6 +300,13 @@ fn process_fn(
     ctx: &mut Ctx,
 ) {
     let fn_name = func.sig.ident.to_string();
+    if let Some(bad) = func.attrs.iter().find(|a| cfg_attr_contains_route(a)) {
+        ctx.push_error(syn::Error::new_spanned(
+            bad,
+            "#[cfg_attr] cannot carry a route macro inside a #[controller]: write the route \
+             macro directly on the handler so its prefix and rules apply",
+        ));
+    }
     let is_public = has_attr(&func.attrs, "public");
     // `#[cfg]` is not evaluated before an outer attribute macro runs, so
     // cfg-gated handlers are visible here. Two definitions conflict when

@@ -612,6 +612,11 @@ check against Rust 1.100.1.
 
 ## Limitations
 
+- `#[cfg_attr(..., <route macro>)]` (also nested `#[cfg_attr(..., cfg_attr(...,
+  <route macro>))]`) inside a `#[controller]` is rejected at compile time: the
+  attribute would expand after the controller copied prefixes and rules, so the
+  route would register unprefixed and unprotected. Write the route macro
+  directly on the handler so its prefix and rules apply.
 - `#[controller]` only accepts an inline module, not `mod name;`. Plain
   submodules declared as `mod name;` (external files) inside a controller are
   ignored: their paths are not prefixed and they do not inherit controller
