@@ -1,0 +1,5 @@
+error: a handler can have at most one #[body] parameter
+ --> tests/ui/binding_multiple_body.rs:5:39
+  |
+5 | async fn items(#[body] first: String, #[body] second: String) {}
+  |                                       ^^^^^^^

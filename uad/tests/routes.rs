@@ -538,7 +538,7 @@ async fn binding_all(
     #[query] q: BindingSearch,
     #[auth] user: CurrentUser,
 ) -> &'static str {
-    if id.0 == 42 && q.0.verbose && !user.0.is_admin {
+    if id == 42 && q.verbose && !user.is_admin {
         "42:true:false"
     } else {
         "binding:all"
@@ -548,7 +548,7 @@ async fn binding_all(
 #[uad_macros::get("/binding-auth")]
 #[uad_macros::middleware(auth)]
 async fn binding_auth_only(#[auth] user: CurrentUser) -> &'static str {
-    if user.0.is_admin {
+    if user.is_admin {
         "binding:admin"
     } else {
         "binding:user"

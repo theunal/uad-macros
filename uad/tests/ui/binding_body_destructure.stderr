@@ -1,0 +1,5 @@
+error: #[body] requires a simple binding, e.g. #[body] value: Type
+ --> tests/ui/binding_body_destructure.rs:9:24
+  |
+9 | async fn items(#[body] NewUser { name }: NewUser) {}
+  |                        ^^^^^^^^^^^^^^^^

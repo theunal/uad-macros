@@ -1,0 +1,5 @@
+error: #[body] takes no arguments
+ --> tests/ui/binding_body_args.rs:5:16
+  |
+5 | async fn items(#[body(x)] body: String) {}
+  |                ^^^^^^^^^^

@@ -143,6 +143,7 @@ directly below the owner instead of using a thread-local side channel.
 | `uad/src/auth.rs` | `Requirement`, `Authorization`, `Policy`, `Context`, `HasPermissions`, `protect`. |
 | `uad/src/validation.rs` | `Validator`, `validate_entity`, `ValidationError`. |
 | `uad/src/state.rs` | Default extensible `AppState`. |
+| `uad/src/error.rs` | `ApiError`, `ApiResult`, RFC 7807 `ProblemDetails`. |
 | `uad-macros/src/lib.rs` | Proc-macro entry points (`get`, `post`, …, `controller`, `middleware`, `authorize`, `public`, `validator`). |
 | `uad-macros/src/router/*.rs` | Route/controller/middleware/authorize expansion and attribute helpers. |
 | `uad-macros/src/validator/mod.rs` | `#[validator(Validator, param)]` expansion and parameter lookup. |
@@ -248,49 +249,79 @@ is also emitted that re-emits the original permission paths (short or fully
 qualified), so IDE "go to definition" inside the attribute still lands on the
 enum.
 
-### Model binding (`#[query]`, `#[path]`, `#[auth]`)
+### Model binding (`#[query]`, `#[path]`, `#[auth]`, `#[body]`)
 
-Route macros also read parameter attributes and wrap the parameter type in the
-matching Axum extractor:
+Route macros read parameter attributes and wrap the parameter in the matching
+Axum extractor (both the pattern and the type), so the bound variable holds the
+extractor's inner value — no `.0` access needed:
 
 ```rust
-#[get("/users/{id}")]
-#[authorize(Permission::UserRead)]
-pub async fn get_user(
+#[post("/users")]
+#[authorize(Permission::UserCreate)]
+#[validator(CreateUserValidator, body)]
+pub async fn create_user(
     state: State<Arc<AppState>>,      // explicit extractor: unchanged
-    #[path] id: i32,                  // -> Path<i32>
-    #[query] q: SearchParams,         // -> Query<SearchParams>
-    #[auth] user: CurrentUser,        // -> Extension<CurrentUser>
-) -> Json<UserDto> {
-    let id = id.0;
-    let q = q.0;
-    let user = user.0;
-    // ...
+    #[body] body: CreateUserBody,     // -> Json(body): Json<CreateUserBody> (moved last)
+) -> ApiResult<UserDto> {              // -> Result<Json<UserDto>, ApiError>
+    // `body` is the inner `CreateUserBody`, `user` the inner `CurrentUser`, …
+    users::create(&state, body).await?  // `?` -> ApiError / Problem Details
 }
 ```
 
 | Marker | Transformation | Requirement |
 |---|---|---|
-| `#[query] name: T` | `name: Query<T>` | `T: Deserialize` |
-| `#[path] name: T` | `name: Path<T>` | `T: Deserialize` |
-| `#[auth] name: T` | `name: Extension<T>` | `T: Clone + Send + Sync + 'static`; marks the route as needing auth |
+| `#[query] name: T` | `Query(name): Query<T>` | `T: Deserialize` |
+| `#[path] name: T` | `Path(name): Path<T>` | `T: Deserialize` |
+| `#[auth] name: T` | `Extension(name): Extension<T>` | `T: Clone + Send + Sync + 'static`; marks the route as needing auth |
+| `#[body] name: T` | `Json(name): Json<T>` | `T: Deserialize`; moved to the last parameter |
 
 Rules and diagnostics:
 
 - Markers are bare (`#[query]`, not `#[query(...)]`); arguments are a compile
   error: `#[query] takes no arguments`.
 - A parameter can carry at most one marker: `a parameter can carry at most one
-  of #[query], #[path], #[auth]`.
+  of #[query], #[path], #[auth], #[body]`. A handler can carry at most one
+  `#[body]`.
 - The binding must be a simple name (`#[path] id: i32`); destructuring like
   `#[path] Item { id }: Item` is rejected with `#[path] requires a simple
   binding, e.g. #[path] value: Type`.
-- `Query`, `Path` and `Extension` all implement `FromRequestParts`, so there is
-  no ordering restriction in this phase; explicit `State<…>`/`Extension<…>`
-  extractors keep working unchanged.
+- `Query`, `Path` and `Extension` implement `FromRequestParts`; `Json` implements
+  `FromRequest` (it consumes the body). The route macro therefore moves any
+  `#[body]` parameter to the end of the list, so Axum's body-last rule is always
+  satisfied. Explicit `State<…>`/`Extension<…>` extractors keep working.
 - `#[auth]` triggers the same "auth required" check as extracting
   `CurrentUser`: the handler needs `#[authorize]` or `#[middleware(auth)]` on
   the route or its controller, regardless of the bound type's name.
-- The bound variable is the extractor wrapper (`id.0`, `q.0`, `user.0`).
+
+### `ApiResult<T>` and errors
+
+A handler returning `ApiResult<T>` (an alias for
+`Result<T, ::uad::error::ApiError>`) is adapted by the route macro: the `Ok(T)`
+payload is serialized to JSON and every `Err` becomes an RFC 7807 Problem
+Details response (`application/problem+json`).
+
+```rust
+use uad::{ApiError, ApiResult};
+
+#[get("/users/{id}")]
+#[authorize(Permission::UserRead)]
+pub async fn get_user(#[path] id: i32) -> ApiResult<UserDto> {
+    let user = users::find(id).await.map_err(|_| ApiError::not_found())?; // ? -> ApiError
+    if user.is_banned {
+        return Err(ApiError::forbidden().with_detail("account is banned"));
+    }
+    Ok(user) // serialized as JSON
+}
+```
+
+`ApiError` constructors: `bad_request()`, `unauthorized()`, `forbidden()`,
+`not_found()`, `internal()`, `validation(errors)`, plus `.with_detail(…)` for a
+human-readable detail string. A validation rejection maps to `400 Bad Request`
+automatically (`ApiError: From<ValidationError>`), and `#[validator]` composes
+with `ApiResult` handlers — the injected early return becomes `Err(…)`.
+Anything returning `Func<T, E>` where `E: From<ValidationError> + IntoResponse`
+keeps working with `#[validator]`, as do bare custom error types implementing
+`From<ValidationError>`.
 
 ### `#[controller("/prefix")]`
 
@@ -658,6 +689,7 @@ only its own domain types under `crate::...`:
 | `::uad::routing::{RouteRegistrar, RoutePayload, MiddlewareKind}` | `uad` | The `inventory` entry (`method`, `path`, `middlewares`, `public`; typed `method_router_fn` and `requirements` live in the erased payload) and middleware list. |
 | `::uad::auth::{Requirement, Authorization, Policy, Context, HasPermissions, authenticated_only}` | `uad` | `#[authorize(...)]` requirements and the per-route authentication/policy layer (`protect`). |
 | `::uad::validation::{validate_entity, Validator, ValidationError}` | `uad` | `#[validator]` injection. |
+| `::uad::error::{ApiError, ApiResult}` | `uad` | `ApiResult<T>` return adaptation and RFC 7807 Problem Details error responses. |
 | `crate::state::AppState` | application | `MethodRouter<Arc<AppState>>` return type; must be a local type (for `inventory` coherence). `uad::state::AppState` is available to re-export or wrap. |
 | `crate::domain::permission::Permission` | application | `#[authorize(...)]` variants; only `Permission::Variant` and `crate::domain::permission::Permission::Variant` are accepted. |
 | `CurrentUser` | application | The authenticated user type implementing `uad::auth::HasPermissions<Permission>`. |
