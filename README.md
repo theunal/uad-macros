@@ -274,13 +274,14 @@ pub async fn create_user(
 | `#[path] name: T` | `Path(name): Path<T>` | `T: Deserialize` |
 | `#[auth] name: T` | `Extension(name): Extension<T>` | `T: Clone + Send + Sync + 'static`; marks the route as needing auth |
 | `#[body] name: T` | `Json(name): Json<T>` | `T: Deserialize`; moved to the last parameter |
+| `#[state] name: T` | `State(name): State<Arc<T>>` | none (application state, attached by `build_router`) |
 
 Rules and diagnostics:
 
 - Markers are bare (`#[query]`, not `#[query(...)]`); arguments are a compile
   error: `#[query] takes no arguments`.
 - A parameter can carry at most one marker: `a parameter can carry at most one
-  of #[query], #[path], #[auth], #[body]`. A handler can carry at most one
+  of #[query], #[path], #[auth], #[body], #[state]`. A handler can carry at most one
   `#[body]`.
 - The binding must be a simple name (`#[path] id: i32`); destructuring like
   `#[path] Item { id }: Item` is rejected with `#[path] requires a simple

@@ -21,13 +21,13 @@ pub fn transform_inputs(inputs: &mut Punctuated<FnArg, Token![,]>) -> syn::Resul
                 let mut found: Option<(usize, String)> = None;
                 for (i, attr) in pat_type.attrs.iter().enumerate() {
                     if let Some(name) = attr_name(attr)
-                        && matches!(name.as_str(), "query" | "path" | "auth" | "body")
+                        && matches!(name.as_str(), "query" | "path" | "auth" | "body" | "state")
                     {
                         if found.is_some() {
                             return Err(syn::Error::new_spanned(
                                 attr,
                                 "a parameter can carry at most one of \
-                                 #[query], #[path], #[auth], #[body]",
+                                 #[query], #[path], #[auth], #[body], #[state]",
                             ));
                         }
                         found = Some((i, name));
@@ -72,6 +72,7 @@ pub fn transform_inputs(inputs: &mut Punctuated<FnArg, Token![,]>) -> syn::Resul
                         quote!(::uad::axum::Extension)
                     }
                     "body" => quote!(::uad::axum::Json),
+                    "state" => quote!(::uad::axum::extract::State),
                     _ => unreachable!(),
                 };
 
@@ -81,7 +82,14 @@ pub fn transform_inputs(inputs: &mut Punctuated<FnArg, Token![,]>) -> syn::Resul
                     syn::Pat::parse_multi,
                     quote!(#extractor(#inner_pat)),
                 )?;
-                let wrapped_ty: Type = syn::parse2(quote!(#extractor<#inner_ty>))?;
+                // The application state is stored as `Arc<AppState>`, so the
+                // handler is given `State<Arc<AppState>>` while the user only
+                // writes the bare state type under `#[state]`.
+                let wrapped_ty: Type = if name == "state" {
+                    syn::parse2(quote!(#extractor<std::sync::Arc<#inner_ty>>))?
+                } else {
+                    syn::parse2(quote!(#extractor<#inner_ty>))?
+                };
                 *pat_type.pat = wrapped_pat;
                 *pat_type.ty = wrapped_ty;
                 pat_type.attrs.remove(idx);
@@ -259,6 +267,20 @@ mod tests {
     }
 
     #[test]
+    fn state_marker_wraps_in_state_with_arc() {
+        let mut func = parse_fn(quote!(#[state] state: AppState));
+        assert!(!transform_inputs(&mut func.sig.inputs).unwrap());
+        assert_eq!(
+            pat_string(&func, 0),
+            quote!(::uad::axum::extract::State(state)).to_string()
+        );
+        let ty = ty_string(&func, 0);
+        assert!(ty.contains("State"), "{ty}");
+        assert!(ty.contains("Arc"), "{ty}");
+        assert!(ty.contains("AppState"), "{ty}");
+    }
+
+    #[test]
     fn body_marker_wraps_in_json_and_moves_last() {
         let mut func = parse_fn(quote!(
             #[body] body: CreateUser,
@@ -358,7 +380,7 @@ mod tests {
         let err = transform_inputs(&mut func.sig.inputs).unwrap_err();
         assert!(
             err.to_string()
-                .contains("at most one of #[query], #[path], #[auth], #[body]"),
+                .contains("at most one of #[query], #[path], #[auth], #[body], #[state]"),
             "{err}"
         );
     }

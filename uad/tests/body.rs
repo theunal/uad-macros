@@ -33,7 +33,11 @@ struct UserDto {
 #[uad_macros::post("/binding-body")]
 #[uad_macros::authorize(Permission::UserWrite)]
 #[uad_macros::validator(CreateUserValidator, body)]
-async fn binding_body(#[body] body: CreateUserBody) -> uad::ApiResult<UserDto> {
+async fn binding_body(
+    #[state] state: state::AppState,
+    #[body] body: CreateUserBody,
+) -> uad::ApiResult<UserDto> {
+    let _ = &state;
     Ok(UserDto { name: body.name })
 }
 
