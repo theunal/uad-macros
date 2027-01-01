@@ -4,13 +4,25 @@ use syn::{FnArg, Ident, Meta, Pat, ReturnType, Token, Type};
 
 use super::common::attr_name;
 
-/// Reads the `#[query]` / `#[path]` / `#[auth]` / `#[body]` marker on each
-/// parameter, wraps the parameter in the matching Axum extractor (both the
-/// pattern and the type) and removes the marker. `#[body]` parameters move to
-/// the end of the list so the body-consuming extractor stays last. Returns
-/// `true` when `#[auth]` was seen (the route needs authentication).
-pub fn transform_inputs(inputs: &mut Punctuated<FnArg, Token![,]>) -> syn::Result<bool> {
+/// Result of transforming handler parameters.
+#[derive(Debug)]
+pub struct Transform {
+    /// `#[auth]` was seen: the route needs authentication.
+    pub has_auth_marker: bool,
+    /// Binding names marked with `#[validate]`: the route macro injects a
+    /// self-validation call for each.
+    pub validate: Vec<Ident>,
+}
+
+/// Reads the `#[query]`/`#[path]`/`#[auth]`/`#[body]`/`#[state]`/`#[service]`
+/// markers on each parameter, wraps the parameter in the matching Axum
+/// extractor (both the pattern and the type) and removes the marker. `#[body]`
+/// parameters move to the end of the list so the body-consuming extractor stays
+/// last. `#[validate]` (bare) marks a parameter for self-validation and is
+/// reported through [`Transform::validate`].
+pub fn transform_inputs(inputs: &mut Punctuated<FnArg, Token![,]>) -> syn::Result<Transform> {
     let mut has_auth_marker = false;
+    let mut validate: Vec<Ident> = Vec::new();
 
     let mut kept: Vec<FnArg> = Vec::new();
     let mut body_args: Vec<FnArg> = Vec::new();
@@ -19,13 +31,15 @@ pub fn transform_inputs(inputs: &mut Punctuated<FnArg, Token![,]>) -> syn::Resul
         match arg {
             FnArg::Typed(mut pat_type) => {
                 let mut found: Option<(usize, String)> = None;
+                let mut validate_idx: Option<usize> = None;
                 for (i, attr) in pat_type.attrs.iter().enumerate() {
-                    if let Some(name) = attr_name(attr)
-                        && matches!(
-                            name.as_str(),
-                            "query" | "path" | "auth" | "body" | "state" | "service"
-                        )
-                    {
+                    let Some(name) = attr_name(attr) else {
+                        continue;
+                    };
+                    if matches!(
+                        name.as_str(),
+                        "query" | "path" | "auth" | "body" | "state" | "service"
+                    ) {
                         if found.is_some() {
                             return Err(syn::Error::new_spanned(
                                 attr,
@@ -34,10 +48,25 @@ pub fn transform_inputs(inputs: &mut Punctuated<FnArg, Token![,]>) -> syn::Resul
                             ));
                         }
                         found = Some((i, name));
+                    } else if name == "validate" {
+                        if validate_idx.is_some() {
+                            return Err(syn::Error::new_spanned(
+                                attr,
+                                "a parameter can carry at most one #[validate]",
+                            ));
+                        }
+                        validate_idx = Some(i);
                     }
                 }
 
                 let Some((idx, name)) = found else {
+                    if validate_idx.is_some() {
+                        return Err(syn::Error::new_spanned(
+                            &pat_type,
+                            "#[validate] requires a binding marker such as #[body], #[query], \
+                             #[path], #[state], #[service]",
+                        ));
+                    }
                     kept.push(FnArg::Typed(pat_type));
                     continue;
                 };
@@ -53,6 +82,19 @@ pub fn transform_inputs(inputs: &mut Punctuated<FnArg, Token![,]>) -> syn::Resul
                     return Err(syn::Error::new_spanned(
                         &*pat_type.pat,
                         format!("#[{name}] requires a simple binding, e.g. #[{name}] value: Type"),
+                    ));
+                }
+
+                let binding_ident = match &*pat_type.pat {
+                    Pat::Ident(pat_ident) => pat_ident.ident.clone(),
+                    _ => unreachable!("checked above"),
+                };
+                if let Some(vi) = validate_idx
+                    && !matches!(pat_type.attrs[vi].meta, Meta::Path(_))
+                {
+                    return Err(syn::Error::new_spanned(
+                        &pat_type.attrs[vi],
+                        "#[validate] takes no arguments",
                     ));
                 }
 
@@ -96,7 +138,18 @@ pub fn transform_inputs(inputs: &mut Punctuated<FnArg, Token![,]>) -> syn::Resul
                 };
                 *pat_type.pat = wrapped_pat;
                 *pat_type.ty = wrapped_ty;
-                pat_type.attrs.remove(idx);
+                if let Some(vi) = validate_idx {
+                    validate.push(binding_ident);
+                    // Remove `#[validate]` and the binding marker by index, in
+                    // descending order so earlier removals don't shift later ones.
+                    let mut remove = [idx, vi];
+                    remove.sort_unstable();
+                    for &ri in remove.iter().rev() {
+                        pat_type.attrs.remove(ri);
+                    }
+                } else {
+                    pat_type.attrs.remove(idx);
+                }
 
                 if is_body {
                     body_args.push(FnArg::Typed(pat_type));
@@ -111,7 +164,10 @@ pub fn transform_inputs(inputs: &mut Punctuated<FnArg, Token![,]>) -> syn::Resul
     kept.extend(body_args);
     *inputs = kept.into_iter().collect();
 
-    Ok(has_auth_marker)
+    Ok(Transform {
+        has_auth_marker,
+        validate,
+    })
 }
 
 /// Returns the payload type `T` when the function returns `ApiResult<T>`
@@ -217,7 +273,11 @@ mod tests {
     #[test]
     fn query_marker_wraps_pattern_and_type() {
         let mut func = parse_fn(quote!(#[query] q: Search));
-        assert!(!transform_inputs(&mut func.sig.inputs).unwrap());
+        assert!(
+            !transform_inputs(&mut func.sig.inputs)
+                .unwrap()
+                .has_auth_marker
+        );
         assert_eq!(
             pat_string(&func, 0),
             quote!(::uad::axum::extract::Query(q)).to_string()
@@ -235,7 +295,11 @@ mod tests {
     #[test]
     fn path_marker_wraps_pattern_and_type() {
         let mut func = parse_fn(quote!(#[path] id: i32));
-        assert!(!transform_inputs(&mut func.sig.inputs).unwrap());
+        assert!(
+            !transform_inputs(&mut func.sig.inputs)
+                .unwrap()
+                .has_auth_marker
+        );
         assert_eq!(
             pat_string(&func, 0),
             quote!(::uad::axum::extract::Path(id)).to_string()
@@ -249,7 +313,11 @@ mod tests {
     #[test]
     fn auth_marker_wraps_in_extension_and_requests_auth() {
         let mut func = parse_fn(quote!(#[auth] user: CurrentUser));
-        assert!(transform_inputs(&mut func.sig.inputs).unwrap());
+        assert!(
+            transform_inputs(&mut func.sig.inputs)
+                .unwrap()
+                .has_auth_marker
+        );
         assert_eq!(
             pat_string(&func, 0),
             quote!(::uad::axum::Extension(user)).to_string()
@@ -263,7 +331,11 @@ mod tests {
     #[test]
     fn auth_marker_is_not_tied_to_current_user_name() {
         let mut func = parse_fn(quote!(#[auth] principal: Principal));
-        assert!(transform_inputs(&mut func.sig.inputs).unwrap());
+        assert!(
+            transform_inputs(&mut func.sig.inputs)
+                .unwrap()
+                .has_auth_marker
+        );
         assert_eq!(
             ty_string(&func, 0),
             quote!(::uad::axum::Extension<Principal>).to_string()
@@ -273,7 +345,11 @@ mod tests {
     #[test]
     fn state_marker_wraps_in_state_with_arc() {
         let mut func = parse_fn(quote!(#[state] state: AppState));
-        assert!(!transform_inputs(&mut func.sig.inputs).unwrap());
+        assert!(
+            !transform_inputs(&mut func.sig.inputs)
+                .unwrap()
+                .has_auth_marker
+        );
         assert_eq!(
             pat_string(&func, 0),
             quote!(::uad::axum::extract::State(state)).to_string()
@@ -289,7 +365,11 @@ mod tests {
         let mut func = parse_fn(quote!(#[service] db: Db));
         // Returns `false`: #[service] injects an extension but does not mark the
         // route as needing authentication.
-        assert!(!transform_inputs(&mut func.sig.inputs).unwrap());
+        assert!(
+            !transform_inputs(&mut func.sig.inputs)
+                .unwrap()
+                .has_auth_marker
+        );
         assert_eq!(
             pat_string(&func, 0),
             quote!(::uad::axum::Extension(db)).to_string()
@@ -301,12 +381,34 @@ mod tests {
     }
 
     #[test]
+    fn validate_marker_is_recorded_and_does_not_require_auth() {
+        let mut func = parse_fn(quote!(#[body] #[validate] body: CreateUser));
+        let transform = transform_inputs(&mut func.sig.inputs).unwrap();
+        assert!(!transform.has_auth_marker);
+        assert_eq!(transform.validate.len(), 1);
+        assert_eq!(transform.validate[0].to_string(), "body");
+        // The body marker still wraps in Json, and both markers are stripped.
+        assert_eq!(
+            ty_string(&func, 0),
+            quote!(::uad::axum::Json<CreateUser>).to_string()
+        );
+        let FnArg::Typed(pat_type) = &func.sig.inputs[0] else {
+            unreachable!()
+        };
+        assert!(pat_type.attrs.is_empty());
+    }
+
+    #[test]
     fn body_marker_wraps_in_json_and_moves_last() {
         let mut func = parse_fn(quote!(
             #[body] body: CreateUser,
             State(state): State<AppState>
         ));
-        assert!(!transform_inputs(&mut func.sig.inputs).unwrap());
+        assert!(
+            !transform_inputs(&mut func.sig.inputs)
+                .unwrap()
+                .has_auth_marker
+        );
         // The State parameter stays first; the body parameter is moved last.
         assert_eq!(ty_string(&func, 0), quote!(State<AppState>).to_string());
         assert_eq!(
@@ -332,7 +434,11 @@ mod tests {
     #[test]
     fn qualified_marker_paths_are_recognized() {
         let mut func = parse_fn(quote!(#[uad_macros::path] id: u64));
-        assert!(!transform_inputs(&mut func.sig.inputs).unwrap());
+        assert!(
+            !transform_inputs(&mut func.sig.inputs)
+                .unwrap()
+                .has_auth_marker
+        );
         assert_eq!(
             ty_string(&func, 0),
             quote!(::uad::axum::extract::Path<u64>).to_string()
@@ -348,14 +454,18 @@ mod tests {
             Extension(user): Extension<CurrentUser>
         ));
         let before = quote!(#func).to_string();
-        assert!(!transform_inputs(&mut func.sig.inputs).unwrap());
+        assert!(
+            !transform_inputs(&mut func.sig.inputs)
+                .unwrap()
+                .has_auth_marker
+        );
         assert_eq!(quote!(#func).to_string(), before);
     }
 
     #[test]
     fn non_marker_parameter_attributes_are_preserved() {
         let mut func = parse_fn(quote!(#[allow(unused)] #[query] q: Search));
-        transform_inputs(&mut func.sig.inputs).unwrap();
+        let _ = transform_inputs(&mut func.sig.inputs).unwrap();
         let FnArg::Typed(pat_type) = &func.sig.inputs[0] else {
             unreachable!()
         };
@@ -409,7 +519,11 @@ mod tests {
     #[test]
     fn missing_marker_leaves_type_alone() {
         let mut func = parse_fn(quote!(id: i32));
-        assert!(!transform_inputs(&mut func.sig.inputs).unwrap());
+        assert!(
+            !transform_inputs(&mut func.sig.inputs)
+                .unwrap()
+                .has_auth_marker
+        );
         assert_eq!(ty_string(&func, 0), quote!(i32).to_string());
     }
 
@@ -420,7 +534,11 @@ mod tests {
             #[path] id: i32,
             #[query] q: Search
         ));
-        assert!(!transform_inputs(&mut func.sig.inputs).unwrap());
+        assert!(
+            !transform_inputs(&mut func.sig.inputs)
+                .unwrap()
+                .has_auth_marker
+        );
         assert_eq!(ty_string(&func, 0), quote!(State<AppState>).to_string());
         assert_eq!(
             ty_string(&func, 1),

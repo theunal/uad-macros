@@ -654,6 +654,37 @@ option.
   are sync, so an `async` validator cannot be awaited here. Run async checks
   inside the handler body after the sync validation.
 
+### `#[derive(Validate)]` and `#[validate]`
+
+Declarative, .NET-style model validation: derive `Validate` on a struct and
+annotate fields, then add a bare `#[validate]` on the binding to run the check
+when the route macro builds the handler.
+
+```rust
+#[derive(uad::serde::Deserialize, uad::Validate)]
+struct CreateUserBody {
+    #[validate(required, max_length = 100)]
+    name: String,
+    #[validate(range(min = 18, max = 120))]
+    age: i32,
+}
+
+#[post("/users")]
+#[authorize(Permission::UserCreate)]
+pub async fn create_user(
+    #[body] #[validate] body: CreateUserBody,   // auto-validated on binding
+) -> ApiResult<UserDto> {
+    Ok(users::create(&body).await?)
+}
+```
+
+Supported rules: `required` (`Option`/`String`/`Vec`), `max_length = N`
+(`String`/`Vec`), `range(min = N, max = N)` (integers; `min`/`max` are
+optional). Failures become an `ApiError::validation(...)` with the field errors,
+serialized as Problem Details `errors` (a `400 Bad Request`). `#[validate]`
+requires a binding marker (`#[body]`, `#[query]`, `#[path]`, `#[state]`,
+`#[service]`) and an `ApiResult<T>` (or `Result<T, E>`) return type.
+
 ## Path normalization and conflict rules
 
 `router/common.rs`:
@@ -690,7 +721,7 @@ only its own domain types under `crate::...`:
 |---|---|---|
 | `::uad::routing::{RouteRegistrar, RoutePayload, MiddlewareKind}` | `uad` | The `inventory` entry (`method`, `path`, `middlewares`, `public`; typed `method_router_fn` and `requirements` live in the erased payload) and middleware list. |
 | `::uad::auth::{Requirement, Authorization, Policy, Context, HasPermissions, authenticated_only}` | `uad` | `#[authorize(...)]` requirements and the per-route authentication/policy layer (`protect`). |
-| `::uad::validation::{validate_entity, Validator, ValidationError}` | `uad` | `#[validator]` injection. |
+| `::uad::validation::{validate_entity, Validator, ValidationError, Validate, ValidationErrors}` | `uad` | `#[validator]` injection and `#[derive(Validate)]` field validation. |
 | `::uad::error::{ApiError, ApiResult}` | `uad` | `ApiResult<T>` return adaptation and RFC 7807 Problem Details error responses. |
 | `crate::state::AppState` | application | `MethodRouter<Arc<AppState>>` return type; must be a local type (for `inventory` coherence). `uad::state::AppState` is available to re-export or wrap. |
 | `crate::domain::permission::Permission` | application | `#[authorize(...)]` variants; only `Permission::Variant` and `crate::domain::permission::Permission::Variant` are accepted. |

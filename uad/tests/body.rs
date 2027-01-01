@@ -51,6 +51,24 @@ async fn binding_service(#[service] config: Config) -> String {
     config.name.to_string()
 }
 
+#[derive(uad::serde::Deserialize, uad::Validate)]
+struct ValidatedBody {
+    #[validate(required, max_length = 10)]
+    name: String,
+    #[validate(range(min = 1, max = 150))]
+    age: i32,
+}
+
+#[uad_macros::post("/binding-validate")]
+#[uad_macros::authorize(Permission::UserWrite)]
+async fn binding_validate(
+    #[body]
+    #[validate]
+    body: ValidatedBody,
+) -> uad::ApiResult<UserDto> {
+    Ok(UserDto { name: body.name })
+}
+
 fn auth_with(user: Option<CurrentUser>) -> Arc<uad::auth::Authorization<CurrentUser, Permission>> {
     Arc::new(
         uad::auth::Authorization::new(move |_headers: axum::http::HeaderMap| {
@@ -120,4 +138,68 @@ async fn service_marker_injects_registered_extension() {
         .await
         .unwrap();
     assert_eq!(&body[..], b"hello");
+}
+
+#[tokio::test]
+async fn derived_validate_rejects_invalid_payload() {
+    let user = Some(CurrentUser {
+        permissions: vec![Permission::UserWrite],
+        is_admin: false,
+    });
+    let app = crate::build_router_with_auth(auth_with(user));
+
+    // Valid payload.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/binding-validate")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"name":"alice","age":30}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Empty name → 400 with field-level `errors`.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/binding-validate")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"name":"","age":30}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&body);
+    assert!(text.contains("name is required"), "{text}");
+    assert!(text.contains("\"errors\""), "{text}");
+
+    // Out-of-range age → 400.
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/binding-validate")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"name":"alice","age":200}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&body);
+    assert!(text.contains("age must be between 1 and 150"), "{text}");
 }

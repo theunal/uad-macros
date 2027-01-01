@@ -96,8 +96,34 @@ fn expand(
     }
     func.attrs = kept_attrs;
 
-    // Wrap #[query]/#[path]/#[auth]/#[body] parameters in their Axum extractors.
-    let has_auth_marker = super::binding::transform_inputs(&mut func.sig.inputs)?;
+    // Wrap #[query]/#[path]/#[auth]/#[body]/#[state]/#[service] parameters in
+    // their Axum extractors and collect `#[validate]` bindings.
+    let transform = super::binding::transform_inputs(&mut func.sig.inputs)?;
+    let has_auth_marker = transform.has_auth_marker;
+
+    // Inject a self-validation call at the top of the handler body for every
+    // `#[validate]`-marked parameter.
+    if !transform.validate.is_empty() {
+        let checks: Vec<_> = transform
+            .validate
+            .iter()
+            .map(|binding| {
+                quote! {
+                    if let ::core::result::Result::Err(e) =
+                        ::uad::validation::Validate::validate(&#binding)
+                    {
+                        return ::core::result::Result::Err(::core::convert::Into::into(e));
+                    }
+                }
+            })
+            .collect();
+        let original_block = &func.block;
+        let injected_block: syn::Block = syn::parse_quote!({
+            #(#checks)*
+            #original_block
+        });
+        *func.block = injected_block;
+    }
 
     // If the handler returns ApiResult<T>, generate a hidden JSON wrapper so
     // `Ok(T)` is serialized as JSON on the wire while the handler itself keeps

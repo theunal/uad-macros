@@ -1,4 +1,5 @@
 mod router;
+mod validate;
 mod validator;
 
 use proc_macro::TokenStream;
@@ -6,6 +7,13 @@ use proc_macro::TokenStream;
 #[proc_macro_attribute]
 pub fn validator(attr: TokenStream, item: TokenStream) -> TokenStream {
     validator::validator_impl(attr, item)
+}
+
+/// Derives `uad::validation::Validate` from `#[validate(...)]` field attributes
+/// (for example `#[validate(required, max_length = 100)]`).
+#[proc_macro_derive(Validate, attributes(validate))]
+pub fn validate_derive(input: TokenStream) -> TokenStream {
+    validate::expand_derive(input)
 }
 
 #[proc_macro_attribute]

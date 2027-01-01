@@ -11,7 +11,7 @@ use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
-use crate::validation::ValidationError;
+use crate::validation::{ValidationError, ValidationErrors};
 
 /// RFC 7807 problem details body.
 #[derive(serde::Serialize)]
@@ -135,6 +135,14 @@ impl IntoResponse for ApiError {
 impl From<ValidationError> for ApiError {
     fn from(e: ValidationError) -> Self {
         ApiError::bad_request().with_detail(e.0)
+    }
+}
+
+/// Field-level validation errors (`#[derive(Validate)]`) map to `400` with the
+/// RFC 7807 `errors` map.
+impl From<ValidationErrors> for ApiError {
+    fn from(e: ValidationErrors) -> Self {
+        ApiError::validation(e.fields)
     }
 }
 
