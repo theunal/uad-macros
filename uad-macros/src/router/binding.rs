@@ -21,13 +21,16 @@ pub fn transform_inputs(inputs: &mut Punctuated<FnArg, Token![,]>) -> syn::Resul
                 let mut found: Option<(usize, String)> = None;
                 for (i, attr) in pat_type.attrs.iter().enumerate() {
                     if let Some(name) = attr_name(attr)
-                        && matches!(name.as_str(), "query" | "path" | "auth" | "body" | "state")
+                        && matches!(
+                            name.as_str(),
+                            "query" | "path" | "auth" | "body" | "state" | "service"
+                        )
                     {
                         if found.is_some() {
                             return Err(syn::Error::new_spanned(
                                 attr,
                                 "a parameter can carry at most one of \
-                                 #[query], #[path], #[auth], #[body], #[state]",
+                                 #[query], #[path], #[auth], #[body], #[state], #[service]",
                             ));
                         }
                         found = Some((i, name));
@@ -71,6 +74,7 @@ pub fn transform_inputs(inputs: &mut Punctuated<FnArg, Token![,]>) -> syn::Resul
                         has_auth_marker = true;
                         quote!(::uad::axum::Extension)
                     }
+                    "service" => quote!(::uad::axum::Extension),
                     "body" => quote!(::uad::axum::Json),
                     "state" => quote!(::uad::axum::extract::State),
                     _ => unreachable!(),
@@ -281,6 +285,22 @@ mod tests {
     }
 
     #[test]
+    fn service_marker_wraps_in_extension_without_requiring_auth() {
+        let mut func = parse_fn(quote!(#[service] db: Db));
+        // Returns `false`: #[service] injects an extension but does not mark the
+        // route as needing authentication.
+        assert!(!transform_inputs(&mut func.sig.inputs).unwrap());
+        assert_eq!(
+            pat_string(&func, 0),
+            quote!(::uad::axum::Extension(db)).to_string()
+        );
+        assert_eq!(
+            ty_string(&func, 0),
+            quote!(::uad::axum::Extension<Db>).to_string()
+        );
+    }
+
+    #[test]
     fn body_marker_wraps_in_json_and_moves_last() {
         let mut func = parse_fn(quote!(
             #[body] body: CreateUser,
@@ -379,8 +399,9 @@ mod tests {
         let mut func = parse_fn(quote!(#[query] #[path] value: String));
         let err = transform_inputs(&mut func.sig.inputs).unwrap_err();
         assert!(
-            err.to_string()
-                .contains("at most one of #[query], #[path], #[auth], #[body], #[state]"),
+            err.to_string().contains(
+                "at most one of #[query], #[path], #[auth], #[body], #[state], #[service]"
+            ),
             "{err}"
         );
     }

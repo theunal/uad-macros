@@ -41,6 +41,16 @@ async fn binding_body(
     Ok(UserDto { name: body.name })
 }
 
+#[derive(Clone)]
+struct Config {
+    name: &'static str,
+}
+
+#[uad_macros::get("/binding-service")]
+async fn binding_service(#[service] config: Config) -> String {
+    config.name.to_string()
+}
+
 fn auth_with(user: Option<CurrentUser>) -> Arc<uad::auth::Authorization<CurrentUser, Permission>> {
     Arc::new(
         uad::auth::Authorization::new(move |_headers: axum::http::HeaderMap| {
@@ -93,4 +103,21 @@ async fn body_and_api_result_work_end_to_end() {
         .unwrap();
     let text = String::from_utf8_lossy(&body);
     assert!(text.contains("name cannot be empty"), "{text}");
+}
+
+#[tokio::test]
+async fn service_marker_injects_registered_extension() {
+    let app = crate::build_router().layer(axum::Extension(Config { name: "hello" }));
+
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/binding-service")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&body[..], b"hello");
 }
