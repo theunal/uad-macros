@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::auth::HasPermissions;
+use uad::auth::HasPermissions;
 use crate::domain::permission::Permission;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

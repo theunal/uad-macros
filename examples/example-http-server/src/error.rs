@@ -3,7 +3,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
-use crate::validation_rules::ValidationError;
+use uad::validation::ValidationError;
 
 /// Handler'ların ortak hata tipi.
 #[derive(Debug)]

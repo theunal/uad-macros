@@ -1,4 +1,4 @@
-use uad_macros::*;
+use uad::*;
 
 // Dış controller: /api öneki, middleware(auth_middleware, logging, rate_limit, cors)
 // ve controller izni UserRead. İç modüller ve iç controller'lar bunları miras alır.
@@ -6,12 +6,12 @@ use uad_macros::*;
 #[middleware(auth_middleware, logging, rate_limit(200), cors)]
 #[authorize(crate::domain::permission::Permission::UserRead)]
 pub mod api_controller {
-    use uad_macros::*;
+    use uad::*;
 
     // Düz iç modül: önek /api/catalog olur, middleware ve izin miras alınır.
     pub mod catalog {
         use axum::extract::Path;
-        use uad_macros::*;
+        use uad::*;
 
         // GET /api/catalog
         #[get]
@@ -37,7 +37,7 @@ pub mod api_controller {
         #[controller("/featured")]
         pub mod featured {
             use axum::extract::Path;
-            use uad_macros::*;
+            use uad::*;
 
             // GET /api/catalog/featured
             #[get]
@@ -59,7 +59,7 @@ pub mod api_controller {
     #[controller("/reports")]
     #[middleware(cors, rate_limit(10))]
     pub mod reports {
-        use uad_macros::*;
+        use uad::*;
 
         // GET /api/reports
         #[get]

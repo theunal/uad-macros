@@ -1,4 +1,4 @@
-use uad_macros::*;
+use uad::*;
 
 // Controller seviyesinde:
 // - middleware listesi (logging, rate_limit, cors) her public olmayan rotaya kopyalanır
@@ -13,14 +13,14 @@ pub mod users_controller {
     use axum::extract::{Path, Query, State};
     use axum::{Extension, Json};
     use serde::{Deserialize, Serialize};
-    use uad_macros::*;
+    use uad::*;
 
     use crate::CurrentUser;
     use crate::domain::permission::Permission;
     use crate::domain::user::User;
     use crate::error::{AppError, AppResult};
     use crate::state::AppState;
-    use crate::validation_rules::Validator;
+    use uad::validation::Validator;
 
     #[derive(Debug, Deserialize)]
     pub struct UserBody {

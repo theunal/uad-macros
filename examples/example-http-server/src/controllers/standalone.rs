@@ -4,11 +4,11 @@
 use axum::extract::Query;
 use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
-use uad_macros::*;
+use uad::*;
 
 use crate::CurrentUser;
 use crate::error::AppResult;
-use crate::validation_rules::Validator;
+use uad::validation::Validator;
 
 #[get("/ping")]
 #[public]

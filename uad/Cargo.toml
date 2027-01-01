@@ -1,0 +1,21 @@
+[package]
+name = "uad"
+version = "0.4.0"
+edition = "2024"
+description = "Batteries-included Axum framework: attribute routing, controllers, authorization, validation and runtime glue"
+repository = "https://github.com/theunal/uad-macros"
+documentation = "https://docs.rs/uad"
+license = "MIT OR Apache-2.0"
+keywords = ["axum", "routing", "web", "framework", "macros"]
+categories = ["web-programming"]
+
+[dependencies]
+uad-macros = { path = "../uad-macros", version = "0.4.0" }
+axum = "0.8.9"
+inventory = "0.3.29"
+tower-http = { version = "0.7.1", features = ["cors"] }
+
+[dev-dependencies]
+tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread"] }
+tower = "0.5.3"
+trybuild = "1.0.128"

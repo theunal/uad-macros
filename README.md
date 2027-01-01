@@ -1,29 +1,86 @@
-# uad-macros
+# uad
 
-General-purpose procedural macros for Axum applications. They replace
-hand-written route registration: a handler annotated with a route macro emits
-an `inventory` registration that the application's router builder turns into
-the Axum router at startup. The same crate also provides the `#[validator]`
-attribute used by request handlers.
+`uad` is a batteries-included Axum framework for writing REST APIs with
+attribute macros. The repository is a Cargo workspace with two crates:
 
-The crate contains **no runtime code** of its own — it only expands to code that
-the consuming crate compiles. It depends on `syn`, `quote` and `proc-macro2`.
+- **`uad`** (`uad/`) — runtime crate: route registration and router builder,
+  authorization policies, validation helpers, default state and OpenAPI-ready
+  extension points. It re-exports every macro, so an application adds **only
+  `uad`**.
+- **`uad-macros`** (`uad-macros/`) — the `proc-macro` crate: `get`/`post`/…,
+  `controller`, `middleware`, `authorize`, `public`, `skip_authorize`,
+  `validator`. It emits framework types through `::uad::...` and keeps
+  application-owned types (`crate::state::AppState`,
+  `crate::domain::permission::Permission`) on their `crate::` paths.
 
 ```toml
-[lib]
-proc-macro = true
-
 [dependencies]
-syn = { version = "3.0.9", features = ["full"] }
-quote = "1.0.47"
-proc-macro2 = "1.0.107"
+uad = "0.4"
 ```
+
+## Quick start
+
+```rust
+// Cargo.toml: uad = "0.4" (the only dependency you add)
+use std::sync::Arc;
+use axum::Extension;
+use uad::auth::{Authorization, HasPermissions, Policy};
+use uad::*;
+
+pub mod state {
+    #[derive(Clone)]
+    pub struct AppState;
+}
+
+pub mod domain {
+    pub mod permission {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub enum Permission {
+            UserRead,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct CurrentUser {
+    pub permissions: Vec<domain::permission::Permission>,
+}
+
+impl HasPermissions<domain::permission::Permission> for CurrentUser {
+    fn has(&self, permission: &domain::permission::Permission) -> bool {
+        self.permissions.contains(permission)
+    }
+}
+
+#[get("/users")]
+#[authorize(domain::permission::Permission::UserRead)]
+async fn list_users(Extension(user): Extension<CurrentUser>) -> &'static str {
+    let _ = user;
+    "users"
+}
+
+#[tokio::main]
+async fn main() {
+    let auth = Arc::new(Authorization::new(|_headers| async {
+        Some(CurrentUser {
+            permissions: vec![domain::permission::Permission::UserRead],
+        })
+    }));
+    let app = uad::routing::build_router(Arc::new(state::AppState), auth);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await.unwrap();
+    axum::serve(listener, app).await.unwrap();
+}
+```
+
+Only `state`/`Permission`/`CurrentUser` are application-owned. Routing,
+authorization, validation error handling and middleware layers are provided by
+`uad`; see `examples/example-http-server` for the full runnable app.
 
 ## Why it exists
 
 - **No manual route list.** Each `#[get]`/`#[post]`/… submits a
-  `crate::routing::RouteRegistrar` through `inventory`; routing merges the
-  entries by full path.
+  `::uad::routing::RouteRegistrar` through `inventory`; `uad::routing::build_router`
+  merges the entries by full path.
 - **Authorization travels with the route.** The macro records each
   `#[authorize(...)]` requirement (named policy and `Permission` variants) and
   the middleware kinds in the registration, and the router applies them, so a
@@ -50,43 +107,46 @@ macros inside it:
 ```text
 handlers/users.rs
         │
-        │  #[controller("/api/users")]          router/controller.rs
+        │  #[controller("/api/users")]       uad-macros/src/router/controller.rs
         ├─ prefix route paths, detect duplicate method+path pairs
         ├─ copy controller-level #[middleware]/#[authorize] onto every
         │  non-#[public] route
         ▼
-        │  #[get] / #[post] ...                    router/route.rs
+        │  #[get] / #[post] ...             uad-macros/src/router/route.rs
         ├─ consume #[middleware], #[authorize], #[public]
         ├─ validate auth/authorize/CurrentUser combinations
         ├─ emit the original fn
         ├─ emit __route_method_router_<fn>() -> MethodRouter<Arc<AppState>>
-        └─ inventory::submit! { RouteRegistrar { .. } }
+        └─ inventory::submit! { RouteRegistrar::new(..) }
         ▼
-application router builder (startup)
+uad::routing::build_router (startup)
         ├─ inventory::iter::<RouteRegistrar>()
+        ├─ authenticate and check #[authorize(...)] requirements unless public
+        ├─ apply logging / rate_limit / cors layers
         ├─ merge MethodRouters that share a path
-        └─ authenticate and check #[authorize(...)] requirements unless public
+        └─ with_state(Arc<AppState>)
         ▼
-Axum Router<Arc<AppState>>
+Axum Router
 ```
 
 `#[middleware]`, `#[authorize]` and `#[public]` are inert markers: they are read
 by the route macro (or by `#[controller]`). When written **above** their owner,
-they expand first, so `router/common.rs::relocate_below_owner` re-emits them
+they expand first, so `uad-macros/src/router/common.rs::relocate_below_owner` re-emits them
 directly below the owner instead of using a thread-local side channel.
 
 ## Crate layout
 
 | Path | Responsibility |
 |---|---|
-| `src/lib.rs` | Proc-macro entry points (`get`, `post`, …, `controller`, `middleware`, `authorize`, `public`, `validator`). |
-| `src/router/route.rs` | Route macro expansion: parse path, consume markers, validate, emit method router + `inventory` entry. |
-| `src/router/controller.rs` | Module-level prefixing, bare-route mapping, duplicate detection, controller middleware/authorize propagation. |
-| `src/router/common.rs` | Attribute helpers, middleware list parsing, `MiddlewareKind`, path normalization/joining/shape, marker relocation. |
-| `src/router/middleware.rs` | Validates `#[middleware(...)]` lists and relocates the attribute below its owner. |
-| `src/router/authorize.rs` | Parses `#[authorize]` policy names and `Permission::Variant` lists (short or fully qualified) and relocates `#[authorize]` below its owner. |
-| `src/validator/mod.rs` | `#[validator(Validator, param)]` expansion and parameter lookup. |
-| `src/tests/` | Route, head, validator and trybuild UI test sources (see [Tests](#tests)). |
+| `uad/src/lib.rs` | Runtime re-exports (`axum`, `inventory`, `uad-macros::*`) and modules. |
+| `uad/src/routing.rs` | `RouteRegistrar`, `RoutePayload`, `MiddlewareKind`, `build_router`, logging/rate-limit/CORS layers. |
+| `uad/src/auth.rs` | `Requirement`, `Authorization`, `Policy`, `Context`, `HasPermissions`, `protect`. |
+| `uad/src/validation.rs` | `Validator`, `validate_entity`, `ValidationError`. |
+| `uad/src/state.rs` | Default extensible `AppState`. |
+| `uad-macros/src/lib.rs` | Proc-macro entry points (`get`, `post`, …, `controller`, `middleware`, `authorize`, `public`, `validator`). |
+| `uad-macros/src/router/*.rs` | Route/controller/middleware/authorize expansion and attribute helpers. |
+| `uad-macros/src/validator/mod.rs` | `#[validator(Validator, param)]` expansion and parameter lookup. |
+| `uad/tests/` | Route, head, validator, conflict and trybuild UI tests (see [Tests](#tests)). |
 
 ## Macros
 
@@ -169,11 +229,11 @@ fn __route_method_router_search_users() -> axum::routing::MethodRouter<Arc<AppSt
 }
 
 inventory::submit! {
-    crate::routing::RouteRegistrar {
+    ::uad::routing::RouteRegistrar {
         method: "GET",
         path: "/api/users",
         method_router_fn: __route_method_router_search_users,
-        requirements: &[crate::auth::Requirement {
+        requirements: &[::uad::auth::Requirement {
             policy: None,
             permissions: &[crate::domain::permission::Permission::UserRead],
         }],
@@ -349,15 +409,15 @@ Rules:
 - An undefined policy name panics when the application builds the router.
 - Policies are synchronous; only `authenticate` is async.
 
-Each attribute becomes one `crate::auth::Requirement` in the registration:
+Each attribute becomes one `::uad::auth::Requirement` in the registration:
 
 ```rust
 inventory::submit! {
-    crate::routing::RouteRegistrar {
+    ::uad::routing::RouteRegistrar {
         method: "GET",
         path: "/users",
         method_router_fn: __route_method_router_list,
-        requirements: &[crate::auth::Requirement {
+        requirements: &[::uad::auth::Requirement {
             policy: Some("my_policy"),
             permissions: &[crate::domain::permission::Permission::UserRead],
         }],
@@ -367,7 +427,7 @@ inventory::submit! {
 }
 ```
 
-Policy setup in the application (see `src/tests/support/app.rs` for a stand-in):
+Policy setup in the application (see `uad/tests/support/app.rs` for a stand-in):
 
 ```rust
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -481,7 +541,7 @@ expands to the equivalent of:
 
 ```rust
 pub async fn create_user(/* … */) -> AppResult<Json<String>> {
-    if let Err(e) = crate::validation_rules::validate_entity(
+    if let Err(e) = ::uad::validation::validate_entity(
         &CreateUserBodyValidator,
         &body,
     ) {
@@ -544,46 +604,44 @@ when the application builds the router, and panics with both paths when two
 registrations share a method and shape. Only registrations compiled into the
 binary are checked, so `#[cfg]`-gated variants are compared as built.
 
-## Contract with the consuming crate
+## Framework-owned vs application-owned types
 
-Because the macros emit paths rooted at `crate`, the consuming crate must
-provide:
+The macros emit framework types through `::uad::...`; the application keeps
+only its own domain types under `crate::...`:
 
-| Item | Used for |
-|---|---|
-| `crate::routing::RouteRegistrar` | The `inventory` entry (`method`, `path`, `method_router_fn`, `requirements`, `middlewares`, `public`). `method` is the uppercase HTTP method string (e.g. `"GET"`). |
-| `inventory::collect!(RouteRegistrar)` | Collection point in the consuming crate's routing module. The generated `method_router_fn` also iterates it through the `inventory` crate, which must stay a dependency of the consuming crate. |
-| `crate::routing::MiddlewareKind::{Auth, Logging, RateLimit(u32), Cors}` | Middleware list in the registration; `RateLimit` carries its configured limit. `Authorize` no longer exists. |
-| `crate::auth::{Requirement, Authorization, Policy, Context, HasPermissions, AUTHENTICATED_ONLY}` | `#[authorize(...)]` requirements and the per-route authentication/policy layer (`protect`). |
-| `crate::state::AppState` | `MethodRouter<Arc<AppState>>` return type. |
-| `crate::domain::permission::Permission` | `#[authorize(...)]` variants; only `Permission::Variant` and `crate::domain::permission::Permission::Variant` are accepted. |
-| `crate::validation_rules::{validate_entity, Validator}` and `ValidationError` | `#[validator]` injection. |
+| Item | Owner | Used for |
+|---|---|---|
+| `::uad::routing::{RouteRegistrar, RoutePayload, MiddlewareKind}` | `uad` | The `inventory` entry (`method`, `path`, `middlewares`, `public`; typed `method_router_fn` and `requirements` live in the erased payload) and middleware list. |
+| `::uad::auth::{Requirement, Authorization, Policy, Context, HasPermissions, authenticated_only}` | `uad` | `#[authorize(...)]` requirements and the per-route authentication/policy layer (`protect`). |
+| `::uad::validation::{validate_entity, Validator, ValidationError}` | `uad` | `#[validator]` injection. |
+| `crate::state::AppState` | application | `MethodRouter<Arc<AppState>>` return type; must be a local type (for `inventory` coherence). `uad::state::AppState` is available to re-export or wrap. |
+| `crate::domain::permission::Permission` | application | `#[authorize(...)]` variants; only `Permission::Variant` and `crate::domain::permission::Permission::Variant` are accepted. |
+| `CurrentUser` | application | The authenticated user type implementing `uad::auth::HasPermissions<Permission>`. |
 
-Expected startup flow in the consuming crate's routing module:
+Startup is a single runtime call:
 
 ```rust
-for reg in inventory::iter::<RouteRegistrar>() {
-    let mut route = (reg.method_router_fn)();
+let auth = std::sync::Arc::new(
+    uad::auth::Authorization::new(|headers| async move {
+        // verify the JWT/cookie, return Some(CurrentUser { .. })
+        # None::<CurrentUser>
+    })
+    .default_policy(uad::auth::Policy::require_all())
+    .add_policy("admin_only", uad::auth::Policy::new(|ctx| ctx.user.is_admin)),
+);
 
-    if !reg.public {
-        if !reg.requirements.is_empty() {
-            route = auth.protect(route, reg.requirements);
-        } else if reg.middlewares.contains(&MiddlewareKind::Auth) {
-            // #[middleware(auth)] alone = authentication only
-            route = auth.protect(route, AUTHENTICATED_ONLY);
-        }
-    }
-    // logging, rate_limit and cors apply to public routes too
-    // ... merge routers that share a path
-}
+let app = uad::routing::build_router(std::sync::Arc::new(AppState), auth);
 ```
 
-`AUTHENTICATED_ONLY` is a single `Requirement` with `policy: None` and empty
-`permissions`; it behaves like a bare `#[authorize]` and does not run the
-default policy. `protect` authenticates first (`401` + `on_unauthorized` when
-`authenticate` returns `None`), then checks each requirement in order (`403` +
-policy/global `on_forbidden`). An undefined policy name panics at startup.
-`Logging`, `RateLimit(limit)` and `Cors` layers still apply to every route.
+`build_router` iterates all registrations, downcasts each payload to
+`(AppState, Permission)`, authenticates routes with requirements or
+`MiddlewareKind::Auth`, applies `Logging`/`RateLimit(limit)`/`Cors` (also to
+public routes), merges same-path method routers and attaches the state.
+`protect` authenticates first (`401` + `on_unauthorized` when `authenticate`
+returns `None`), then checks each requirement in order (`403` + policy/global
+`on_forbidden`). Bare `#[authorize]` and standalone `#[middleware(auth)]` use
+`authenticated_only::<Permission>()` (no default policy). An undefined policy
+name panics at startup.
 
 ### Compile-time diagnostics
 
@@ -611,44 +669,33 @@ The macros reject, among others:
 
 ## Tests
 
-`cargo test` runs every suite; the integration targets are declared in
-`Cargo.toml` (`[[test]]`), so `cargo test --all-targets` and
-`cargo clippy --all-targets` cover them too. `cargo test --lib --test routes --test
-head --test validator --test conflicts` is the set CI runs on stable, natively on
-both x86_64 and arm64 Ubuntu 26.04 runners.
+`cargo test --workspace` runs every suite; the integration tests live in
+`uad/tests/` and the proc-macro unit tests in `uad-macros/src/`.
+`cargo test --workspace --lib --test routes --test head --test validator --test
+conflicts` is the set CI runs on stable, natively on both x86_64 and arm64
+Ubuntu 26.04 runners.
 
 | Suite | Tests | What it covers |
 |---|---|---|
-| `src/router/common.rs`, `src/router/authorize.rs`, `src/validator/mod.rs` (unit) | 43 | Path normalization/joining, route-shape conflict rules, attribute detection and marker relocation, middleware list/kind parsing/emission (including parameters), `#[authorize]` policy/permission argument parsing, short and fully qualified permission path parsing, validator argument parsing (single/multiple parameters, grouped checks, malformed input), binding walk and parameter diagnostics. |
-| `src/tests/routes.rs` | 49 | Full expansion against a stand-in `AppState`/`RouteRegistrar`: controller prefixes and normalization, middleware/authorize propagation, middleware lists and parameterized entries, multiple controller attributes, public opt-out, deduplication, cfg-gated duplicates, trailing-slash distinction, short/fully qualified permission paths and cross-spelling deduplication, named policies and bare `#[authorize]`, policy-specific/global `on_forbidden`, 401/403 bodies, controller + route AND checks, `#[skip_authorize]` auth retention, undefined-policy startup panic, `#[authorize]` above/below the route macro, registered `method` metadata, GET/POST/PUT/DELETE/PATCH/OPTIONS routing. |
-| `src/tests/head.rs` | 3 | `#[head]` routes answer `HEAD` requests through the shared router, reject other methods, carry their middleware/permissions and record `method = "HEAD"`. |
-| `src/tests/conflicts.rs` | 2 | Duplicate routes in different modules and in different controllers panic when the method router is built, with both paths, the conflict count and the current handler in the message. |
-| `src/tests/validator.rs` | 17 | `#[validator]` injection on sync/async functions, destructured/struct/tuple/slice/paren/subpattern/reference parameters, trailing comma, several parameters per validator, several validators in one attribute (order and error), parenthesized first check, stacked attributes, route macro combination and generic validator paths. |
-| `src/tests/ui.rs` | 29 fixtures | Trybuild compile-fail snapshots for the diagnostics above. |
+| `uad-macros/src/router/common.rs`, `authorize.rs`, `validator/mod.rs` (unit) | 43 | Path normalization/joining, route-shape conflict rules, attribute detection and marker relocation, middleware list/kind parsing/emission (including parameters), `#[authorize]` policy/permission argument parsing, short and fully qualified permission path parsing, validator argument parsing (single/multiple parameters, grouped checks, malformed input), binding walk and parameter diagnostics. |
+| `uad/tests/routes.rs` | 49 | Full expansion against the `uad` runtime: controller prefixes and normalization, middleware/authorize propagation, middleware lists and parameterized entries, multiple controller attributes, public opt-out, deduplication, cfg-gated duplicates, trailing-slash distinction, short/fully qualified permission paths and cross-spelling deduplication, named policies and bare `#[authorize]`, policy-specific/global `on_forbidden`, 401/403 bodies, controller + route AND checks, `#[skip_authorize]` auth retention, undefined-policy startup panic, `#[authorize]` above/below the route macro, registered `method` metadata, GET/POST/PUT/DELETE/PATCH/OPTIONS routing. |
+| `uad/tests/head.rs` | 3 | `#[head]` routes answer `HEAD` requests through the shared router, reject other methods, carry their middleware/permissions and record `method = "HEAD"`. |
+| `uad/tests/conflicts.rs` | 2 | Duplicate routes in different modules and in different controllers panic when the method router is built, with both paths, the conflict count and the current handler in the message. |
+| `uad/tests/validator.rs` | 17 | `#[validator]` injection on sync/async functions, destructured/struct/tuple/slice/paren/subpattern/reference parameters, trailing comma, several parameters per validator, several validators in one attribute (order and error), parenthesized first check, stacked attributes, route macro combination and generic validator paths. |
+| `uad/tests/ui.rs` | 30 fixtures | Trybuild compile-fail snapshots for the diagnostics above. |
 
-The `include!("support/app.rs")` resolves relative to the test source file, so
-keep `src/tests/support/app.rs` next to `routes.rs`/`head.rs`/`validator.rs`; the
-included items become crate-root items in the test binary, which is what the
-generated `crate::routing::…` paths expect.
+The `include!("support/app.rs")` resolves relative to the test source file.
+`uad/tests/support/app.rs` defines only the application-owned stand-in types
+(`state::AppState`, `domain::permission::Permission`, `CurrentUser`) and
+delegates routing to `uad::routing::build_router`; the generated code uses
+`::uad::...` framework paths and `crate::...` application paths.
 
-The stand-in also exposes `crate::build_router()` and
-`crate::build_router_with_auth(auth)`, which mirror the expected startup flow:
-each registration is wrapped with `auth.protect(route, reg.requirements)`
-when it has requirements, or with `AUTHENTICATED_ONLY` when it only has
-`MiddlewareKind::Auth`; `Logging`, `RateLimit` and `Cors` pass through and apply
-to public routes too; `public` routes skip authentication and authorization;
-routers that share a path are merged and `AppState` is attached. The route and
-HEAD suites send their requests through this router, so authentication (401),
-policy checks (403, policy-specific `on_forbidden`), bare `#[authorize]`,
-undefined-policy startup panic, method routing, path merging, layer order and
-the public bypass are all exercised end to end.
-
-`src/tests/ui.rs` compiles every fixture in `src/tests/ui/*.rs` and compares the
+`uad/tests/ui.rs` compiles every fixture in `uad/tests/ui/*.rs` and compares the
 compiler output with the adjacent `.stderr` file. After an intentional change to
 a diagnostic, regenerate the snapshots with:
 
 ```sh
-TRYBUILD=overwrite cargo test --test ui
+TRYBUILD=overwrite cargo test -p uad --test ui
 ```
 
 Compiler diagnostics are toolchain-specific, so CI runs the UI target on the
@@ -658,17 +705,34 @@ stable. A release requires all suites to pass.
 ## Example project
 
 `examples/example-http-server` is a runnable Axum server that uses every
-feature of the crate: all route macros, controllers with prefixes, nested
+feature of the framework: all route macros, controllers with prefixes, nested
 modules and nested controllers, the middleware kinds, every `#[authorize]`
 form with named policies and permissions, `#[public]`, `#[skip_authorize]` and
-all `#[validator]` forms. It also contains a minimal reference implementation
-of the runtime contract (`auth`, `routing`, `state`, `domain::permission`,
-`validation_rules`). See its README for the route table and curl examples.
+all `#[validator]` forms. Its only framework dependency is `uad`; it keeps only
+the application-owned `state`, `domain::permission` and `CurrentUser` types and
+calls `uad::routing::build_router` from `main`. See its README for the route
+table and curl examples.
 
 ```sh
 cd examples/example-http-server
 cargo run
 ```
+
+## Migrating from 0.3.x to 0.4.0
+
+`0.4.0` turns the repository into a workspace and adds the `uad` runtime crate:
+
+- Depend on `uad = "0.4"` instead of `uad-macros`; the macros are re-exported by
+  `uad`.
+- Delete the application's `routing.rs`, `auth.rs` and `validation_rules.rs`
+  files. Build the router with `uad::routing::build_router(state, auth)`.
+- Framework types moved from `crate::...` to `::uad::...`
+  (`routing::RouteRegistrar`, `auth::*`, `validation::*`); application-owned
+  `crate::state::AppState`, `crate::domain::permission::Permission` and
+  `CurrentUser` stay in the application.
+- `RouteRegistrar` is non-generic and stores typed `RoutePayload<S, P>` behind
+  a type-erased pointer, so no per-application `inventory::collect!` line is
+  needed.
 
 ## Migrating from 0.2.0
 
@@ -679,7 +743,7 @@ cargo run
   `#[authorize(Permission::X)]`, `#[authorize("policy", Permission::X)]`.
   Multiple `#[authorize]` attributes combine with AND.
 - `RouteRegistrar.required_permissions` is replaced by
-  `requirements: &'static [crate::auth::Requirement<Permission>]`.
+  `requirements: &'static [::uad::auth::Requirement<Permission>]`.
 - `MiddlewareKind::Authorize` is removed. Authorization runs inside
   `Authorization::protect`; standalone `#[middleware(auth)]` must protect with
   `AUTHENTICATED_ONLY`.
@@ -698,16 +762,18 @@ cargo run
 
 Publishing runs in `.github/workflows/ci.yml`. A `pull_request` or manual run
 only performs the checks; pushing a `v<version>` tag runs the same checks plus
-the release jobs, which verify that the tag matches the version in
-`Cargo.toml`, build the package, and publish it to crates.io.
+the release jobs, which verify that the tag matches the version in both
+workspace `Cargo.toml` files (`uad-macros` and `uad`), package both crates, and
+publish `uad-macros` then `uad` to crates.io.
 
-1. Bump `version` in `Cargo.toml` and commit the change.
+1. Bump `version` in `uad-macros/Cargo.toml` and `uad/Cargo.toml` and commit the
+   change.
 2. Tag the commit and push the tag:
 
    ```sh
-   git tag v0.3.0
-   git push origin main
-   git push origin v0.3.0
+   git tag v0.4.0
+   git push origin 0.4.x
+   git push origin v0.4.0
    ```
 
 One-time setup: create a token at <https://crates.io/settings/tokens> and store
@@ -724,21 +790,21 @@ check against Rust 1.100.1.
 
 **A new HTTP method** (e.g. `trace`):
 
-1. Add `#[proc_macro_attribute] pub fn trace(...)` in `src/lib.rs`, calling
-   `router::route::generate_route_impl(attr, item, "TRACE")`.
-2. Add `"trace"` to `ROUTE_MACROS` in `src/router/common.rs` so it is detected,
-   consumed and included in duplicate checks.
-3. Nothing else: the route macro emits `axum::routing::trace(...)`, and the
-   consuming crate's router builder already consumes the registration.
+1. Add `#[proc_macro_attribute] pub fn trace(...)` in `uad-macros/src/lib.rs`,
+   calling `router::route::generate_route_impl(attr, item, "TRACE")`.
+2. Add `"trace"` to `ROUTE_MACROS` in `uad-macros/src/router/common.rs` so it
+   is detected, consumed and included in duplicate checks.
+3. Nothing else: the route macro emits `::uad::axum::routing::trace(...)`, and
+   `uad::routing::build_router` already consumes the registration.
 
 **A new middleware kind** (e.g. `metrics`):
 
-1. Add a variant to `MiddlewareKind` in `src/router/common.rs` (with a payload
-   such as `u32` if it takes arguments), handle it in `from_path` /
+1. Add a variant to `MiddlewareKind` in `uad-macros/src/router/common.rs` (with
+   a payload such as `u32` if it takes arguments), handle it in `from_path` /
    `middleware_kind_from_meta`, and add its `to_tokens` and `to_attr_tokens`
    arms.
-2. Add the same variant to `crate::routing::MiddlewareKind` and a layer arm in
-   the consuming crate's router builder.
+2. Add the same variant to `uad::routing::MiddlewareKind` and a layer arm in
+   `uad/src/routing.rs`.
 3. If the kind takes arguments, extend `middleware_kind_from_meta` to parse and
    validate them. Existing `#[middleware(metrics)]` or
    `#[middleware(metrics(100))]` uses then expand without further route or

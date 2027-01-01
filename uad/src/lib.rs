@@ -1,0 +1,17 @@
+//! `uad` — runtime crate and macro re-exports for the uad Axum framework.
+//!
+//! Applications add only this crate as a dependency. Route/controller/validator
+//! macros are re-exported from `uad-macros`, while framework-owned runtime
+//! types (routing, authorization, validation) live here. Application-owned types
+//! (`CurrentUser`, `Permission`, `AppState`) stay in the consuming crate under
+//! their `crate::...` paths.
+
+pub mod auth;
+pub mod routing;
+pub mod state;
+pub mod validation;
+
+pub use axum;
+pub use inventory;
+pub use inventory::{collect, submit};
+pub use uad_macros::*;

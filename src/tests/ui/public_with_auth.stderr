@@ -1,5 +1,0 @@
-error: #[public] routes cannot use #[middleware(auth)]: remove one of them
- --> src/tests/ui/public_with_auth.rs:6:1
-  |
-6 | #[uad_macros::middleware(auth)]
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

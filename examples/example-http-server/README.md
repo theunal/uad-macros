@@ -1,9 +1,10 @@
 # example-http-server
 
-`uad-macros` 0.3.0'ın tüm özelliklerini tek bir çalışan Axum sunucusunda
-gösteren örnek proje. `uad-macros` yalnızca macro üretir; bu proje macro'ların
-ihtiyaç duyduğu runtime sözleşmesini (`auth`, `routing`, `state`,
-`domain::permission`, `validation_rules`) küçük birer örnek olarak içerir.
+`uad` 0.4'ün tüm özelliklerini tek bir çalışan Axum sunucusunda gösteren örnek
+proje. Tek framework bağımlılığı `uad`'dır: routing, authorization ve validation
+runtime'ı `uad` crate'inden gelir; bu proje yalnızca uygulamaya ait
+`state::AppState`, `domain::permission::Permission` ve `CurrentUser` tiplerini
+tanımlar ve `main` içinde `uad::routing::build_router` çağırır.
 
 ## Çalıştırma
 

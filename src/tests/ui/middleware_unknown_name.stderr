@@ -1,5 +1,0 @@
-error: Unknown middleware: 'telemetry'. Supported: auth, auth_middleware, logging, rate_limit, cors
- --> src/tests/ui/middleware_unknown_name.rs:4:32
-  |
-4 | #[uad_macros::middleware(auth, telemetry)]
-  |                                ^^^^^^^^^

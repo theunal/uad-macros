@@ -1,9 +1,9 @@
-use uad_macros::*;
+use uad::*;
 
 // Öneksiz controller: çıplak `#[get]` kök yola (`/`) eşlenir.
 #[controller]
 pub mod root_controller {
-    use uad_macros::*;
+    use uad::*;
 
     #[get]
     #[public]

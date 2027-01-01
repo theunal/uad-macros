@@ -1,5 +1,0 @@
-error: #[validator] parameter `typo` is not a parameter of `handler`; available: first, second
- --> src/tests/ui/validator_second_check_unknown_param.rs:8:65
-  |
-8 | #[uad_macros::validator((SomeValidator, first), (SomeValidator, typo))]
-  |                                                                 ^^^^

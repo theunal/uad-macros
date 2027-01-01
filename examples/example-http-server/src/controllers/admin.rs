@@ -1,4 +1,4 @@
-use uad_macros::*;
+use uad::*;
 
 // Controller seviyesinde iki #[authorize] AND ile birleşir:
 // "admin_only" politikası VE Permission::AdminAccess izni.
@@ -9,7 +9,7 @@ use uad_macros::*;
 #[authorize(crate::domain::permission::Permission::AdminAccess)]
 pub mod admin_controller {
     use axum::Extension;
-    use uad_macros::*;
+    use uad::*;
 
     use crate::CurrentUser;
 

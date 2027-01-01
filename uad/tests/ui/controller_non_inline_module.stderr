@@ -1,0 +1,5 @@
+error: #[controller] requires an inline module: `mod name { ... }`
+ --> tests/ui/controller_non_inline_module.rs:4:5
+  |
+4 | mod users;
+  |     ^^^^^

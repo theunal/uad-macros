@@ -1,0 +1,5 @@
+error: #[cfg_attr] cannot carry a route macro inside a #[controller]: write the route macro directly on the handler so its prefix and rules apply
+ --> tests/ui/controller_cfg_attr_route.rs:8:5
+  |
+8 |     #[cfg_attr(test, get("/hidden"))]
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

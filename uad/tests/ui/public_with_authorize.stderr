@@ -1,0 +1,13 @@
+error: #[public] routes cannot use #[authorize]: remove one of them
+ --> tests/ui/public_with_authorize.rs:6:1
+  |
+6 | #[uad_macros::authorize]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: #[public] routes cannot use #[authorize]: remove one of them
+ --> tests/ui/public_with_authorize.rs:9:1
+  |
+9 | #[uad_macros::authorize(Permission::UserRead)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the attribute macro `uad_macros::authorize` (in Nightly builds, run with -Z macro-backtrace for more info)
