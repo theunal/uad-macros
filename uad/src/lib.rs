@@ -7,6 +7,7 @@
 //! their `crate::...` paths.
 
 pub mod auth;
+pub mod error;
 pub mod routing;
 pub mod state;
 pub mod validation;
@@ -14,4 +15,7 @@ pub mod validation;
 pub use axum;
 pub use inventory;
 pub use inventory::{collect, submit};
+pub use serde;
 pub use uad_macros::*;
+
+pub use crate::error::{ApiError, ApiResult};
