@@ -72,7 +72,7 @@ fn build_authorization() -> Arc<Authorization<CurrentUser, Permission>> {
     Arc::new(auth)
 }
 
-#[tokio::main]
+#[uad::main]
 async fn main() {
     let port: u16 = std::env::var("PORT")
         .ok()
@@ -80,10 +80,7 @@ async fn main() {
         .unwrap_or(3000);
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
 
-    let app = uad::routing::build_router(
-        Arc::new(state::AppState::new()),
-        build_authorization(),
-    );
+    let auth = build_authorization();
 
     println!("example server: http://{addr}");
     println!("tokens: Authorization: Bearer admin | editor | viewer");
@@ -100,8 +97,7 @@ async fn main() {
         );
     }
 
-    let listener = tokio::net::TcpListener::bind(addr)
+    uad::serve(Arc::new(state::AppState::new()), auth, addr)
         .await
-        .expect("bind failed");
-    axum::serve(listener, app).await.expect("serve failed");
+        .expect("server error");
 }

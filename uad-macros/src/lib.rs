@@ -93,3 +93,25 @@ pub fn skip_authorize(attr: TokenStream, item: TokenStream) -> TokenStream {
     }
     router::common::relocate_below_owner("skip_authorize", proc_macro2::TokenStream::new(), item)
 }
+
+/// Marks `async fn main` as the entry point and starts a Tokio runtime, like
+/// `#[tokio::main]` but without the application needing its own `tokio`
+/// dependency (`uad` re-exports `tokio`). `main` may return `()` or
+/// `Result<(), E>`.
+#[proc_macro_attribute]
+pub fn main(attr: TokenStream, item: TokenStream) -> TokenStream {
+    if !attr.is_empty() {
+        return syn::Error::new(
+            proc_macro2::Span::call_site(),
+            "#[uad::main] takes no arguments",
+        )
+        .to_compile_error()
+        .into();
+    }
+    let item = proc_macro2::TokenStream::from(item);
+    quote::quote! {
+        #[::uad::tokio::main]
+        #item
+    }
+    .into()
+}

@@ -709,6 +709,19 @@ let auth = std::sync::Arc::new(
 let app = uad::routing::build_router(std::sync::Arc::new(AppState), auth);
 ```
 
+Serving is one more call (`uad::serve` builds the router and serves it), and
+`#[uad::main]` is a drop-in for `#[tokio::main]` that pulls the runtime from
+`uad` so the application needs no `tokio` dependency:
+
+```rust
+#[uad::main]
+async fn main() {
+    uad::serve(Arc::new(AppState::new()), auth, "127.0.0.1:3000")
+        .await
+        .expect("server error");
+}
+```
+
 `build_router` iterates all registrations, downcasts each payload to
 `(AppState, Permission)`, authenticates routes with requirements or
 `MiddlewareKind::Auth`, applies `Logging`/`RateLimit(limit)`/`Cors` (also to

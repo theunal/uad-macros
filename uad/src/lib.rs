@@ -10,6 +10,7 @@ pub mod auth;
 pub mod error;
 pub mod openapi;
 pub mod routing;
+pub mod server;
 pub mod state;
 pub mod validation;
 
@@ -17,6 +18,8 @@ pub use axum;
 pub use inventory;
 pub use inventory::{collect, submit};
 pub use serde;
+pub use tokio;
 pub use uad_macros::*;
 
 pub use crate::error::{ApiError, ApiResult};
+pub use crate::server::serve;
