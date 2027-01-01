@@ -614,7 +614,8 @@ The macros reject, among others:
 `cargo test` runs every suite; the integration targets are declared in
 `Cargo.toml` (`[[test]]`), so `cargo test --all-targets` and
 `cargo clippy --all-targets` cover them too. `cargo test --lib --test routes --test
-head --test validator --test conflicts` is the set CI runs on stable.
+head --test validator --test conflicts` is the set CI runs on stable, natively on
+both x86_64 and arm64 Ubuntu 26.04 runners.
 
 | Suite | Tests | What it covers |
 |---|---|---|
