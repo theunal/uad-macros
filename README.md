@@ -936,9 +936,9 @@ partial release only uploads the missing crate.
 2. Tag the commit and push the tag:
 
    ```sh
-   git tag v0.4.0
+   git tag v0.4.1
    git push origin 0.4.x
-   git push origin v0.4.0
+   git push origin v0.4.1
    ```
 
 One-time setup: create a token at <https://crates.io/settings/tokens> and store
