@@ -923,11 +923,13 @@ cargo run
 Publishing runs in `.github/workflows/ci.yml`. A `pull_request` or manual run
 only performs the checks; pushing a `v<version>` tag runs the same checks plus
 the release jobs, which verify that the tag matches the version in both
-workspace `Cargo.toml` files (`uad-macros` and `uad`), then verify and publish
-the workspace with `cargo package --locked --workspace` and
-`cargo publish --locked --workspace`. Workspace publishing orders `uad-macros`
-before `uad` and waits for it to appear in the crates.io index before uploading
-the dependent crate.
+workspace `Cargo.toml` files (`uad-macros` and `uad`), then package and publish
+them in dependency order (`uad-macros` before `uad`). Before either crate exists
+on crates.io, `cargo package --locked --workspace` verifies `uad` against a
+temporary local registry containing this release's `uad-macros`. The publish
+step checks the crates.io index with `cargo info --registry crates-io` and skips
+crates whose version is already published, so re-running a tag push after a
+partial release only uploads the missing crate.
 
 1. Bump `version` in `uad-macros/Cargo.toml` and `uad/Cargo.toml` and commit the
    change.
