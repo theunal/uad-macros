@@ -1,0 +1,60 @@
+[info]
+title = "Serde Demo API"
+version = "2.0.0"
+description = "Fixture covering serde schema generation"
+
+[[servers]]
+url = "https://api.example.test"
+description = "Production"
+
+[[tags]]
+name = "system"
+description = "Operational endpoints"
+
+[security_schemes.bearerAuth]
+type = "http"
+scheme = "bearer"
+bearerFormat = "JWT"
+
+[security_schemes.apiKey]
+type = "apiKey"
+in = "header"
+name = "X-API-Key"
+
+[[security]]
+bearerAuth = []
+
+[types."crate::models::ProtectedId"]
+type = "string"
+format = "uuid"
+pattern = "^[0-9a-fA-F-]{36}$"
+
+[types."crate::models::Money"]
+type = "object"
+properties = { cents = { type = "integer", format = "int64" }, currency = { type = "string", minLength = 3, maxLength = 3 } }
+required = ["cents", "currency"]
+
+[routes."GET /api/v1/health"]
+summary = "Service health"
+description = "Overrides the handler documentation"
+tags = ["system"]
+
+[routes."GET /api/v1/health".responses.503]
+description = "Service unavailable"
+
+[routes."POST /api/v1/orders"]
+success_status = 201
+
+[routes."POST /api/v1/orders".responses.409]
+description = "Order already exists"
+
+[routes."DELETE /cache"]
+success_status = 204
+
+[routes."DELETE /cache".responses.410]
+description = "Cache already purged"
+content_type = "application/problem+json"
+schema = { "$ref" = "#/components/schemas/ProblemDetails" }
+
+[routes."GET /api/v1/session"]
+security = [{ apiKey = [] }]

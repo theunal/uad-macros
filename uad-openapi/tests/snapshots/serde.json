@@ -1,0 +1,2440 @@
+{
+  "components": {
+    "schemas": {
+      "ProblemDetails": {
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "errors": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "status": {
+            "format": "int32",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status"
+        ],
+        "type": "object"
+      },
+      "serde_demo.enums.DirectionalEnum": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "payload": {
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "const": "server"
+              }
+            },
+            "required": [
+              "type",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "done"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "serde_demo.enums.DirectionalEnum.Input": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "payload": {
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "const": "client"
+              }
+            },
+            "required": [
+              "type",
+              "payload"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "done"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "serde_demo.enums.DirectionalFields": {
+        "oneOf": [
+          {
+            "properties": {
+              "fieldName": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "changed"
+              },
+              "otherField": {
+                "format": "int32",
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "fieldName",
+              "kind",
+              "otherField"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "removed"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "serde_demo.enums.DirectionalFields.Input": {
+        "oneOf": [
+          {
+            "properties": {
+              "field_name": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "changed"
+              },
+              "other_field": {
+                "format": "int32",
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "field_name",
+              "kind",
+              "other_field"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "removed"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "serde_demo.enums.Event": {
+        "oneOf": [
+          {
+            "properties": {
+              "actorId": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "kind": {
+                "const": "created"
+              }
+            },
+            "required": [
+              "actorId",
+              "at",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "deleted"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "renamed"
+              },
+              "new_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "new_name"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "serde_demo.enums.Id": {
+        "oneOf": [
+          {
+            "format": "int64",
+            "maximum": 18446744073709551615,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "serde_demo.enums.Message": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "c": {
+                "type": "string"
+              },
+              "t": {
+                "const": "text"
+              }
+            },
+            "required": [
+              "t",
+              "c"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "c": {
+                "properties": {
+                  "url": {
+                    "type": "string"
+                  },
+                  "width": {
+                    "format": "int32",
+                    "maximum": 4294967295,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "url",
+                  "width"
+                ],
+                "type": "object"
+              },
+              "t": {
+                "const": "image"
+              }
+            },
+            "required": [
+              "t",
+              "c"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "t": {
+                "const": "ping"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "serde_demo.enums.Message.Input": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "c": {
+                "type": "string"
+              },
+              "t": {
+                "const": "text"
+              }
+            },
+            "required": [
+              "t",
+              "c"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "c": {
+                "properties": {
+                  "url": {
+                    "type": "string"
+                  },
+                  "width": {
+                    "format": "int32",
+                    "maximum": 4294967295,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "url",
+                  "width"
+                ],
+                "type": "object"
+              },
+              "t": {
+                "const": "image"
+              }
+            },
+            "required": [
+              "t",
+              "c"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "t": {
+                "const": "ping"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "c": {
+                "type": "string"
+              },
+              "t": {
+                "const": "secret"
+              }
+            },
+            "required": [
+              "t",
+              "c"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "serde_demo.enums.Role": {
+        "enum": [
+          "admin",
+          "read_only",
+          "guest-user"
+        ],
+        "type": "string"
+      },
+      "serde_demo.enums.Shape": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "Circle": {
+                "properties": {
+                  "radius": {
+                    "format": "double",
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "radius"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "Circle"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "Point": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "format": "int32",
+                    "maximum": 2147483647,
+                    "minimum": -2147483648,
+                    "type": "integer"
+                  },
+                  {
+                    "format": "int32",
+                    "maximum": 2147483647,
+                    "minimum": -2147483648,
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              }
+            },
+            "required": [
+              "Point"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "Label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "Label"
+            ],
+            "type": "object"
+          },
+          {
+            "const": "Empty",
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "poly": {
+                "items": {
+                  "items": {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "poly"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "serde_demo.enums.SimpleTagged": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "one"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "serde_demo.hidden_types.PlainAttributed": {
+        "properties": {
+          "itemCode": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "itemCode",
+          "label"
+        ],
+        "type": "object"
+      },
+      "serde_demo.hidden_types.PlainResponse": {
+        "properties": {
+          "result_code": {
+            "format": "int32",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/serde_demo.hidden_types.PlainState"
+          },
+          "status_text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result_code",
+          "state",
+          "status_text"
+        ],
+        "type": "object"
+      },
+      "serde_demo.hidden_types.PlainState": {
+        "enum": [
+          "Ready",
+          "Busy"
+        ],
+        "type": "string"
+      },
+      "serde_demo.models.Directional": {
+        "properties": {
+          "otherField": {
+            "format": "int32",
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "out": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "otherField",
+          "out"
+        ],
+        "type": "object"
+      },
+      "serde_demo.models.Directional.Input": {
+        "properties": {
+          "in": {
+            "type": "string"
+          },
+          "other_field": {
+            "format": "int32",
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "in",
+          "other_field"
+        ],
+        "type": "object"
+      },
+      "serde_demo.models.MaybeContact": {
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "serde_demo.models.Money": {
+        "properties": {
+          "cents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "currency": {
+            "maxLength": 3,
+            "minLength": 3,
+            "type": "string"
+          }
+        },
+        "required": [
+          "cents",
+          "currency"
+        ],
+        "type": "object"
+      },
+      "serde_demo.models.Page.Of.serde_demo.models.User": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/serde_demo.models.User"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
+      "serde_demo.models.Pair": {
+        "maxItems": 2,
+        "minItems": 2,
+        "prefixItems": [
+          {
+            "format": "int32",
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "type": "array"
+      },
+      "serde_demo.models.Profile": {
+        "properties": {
+          "avatarUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "display": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "extra": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "userId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "avatarUrl",
+          "display",
+          "email",
+          "extra",
+          "phone",
+          "userId"
+        ],
+        "type": "object"
+      },
+      "serde_demo.models.Profile.Input": {
+        "properties": {
+          "avatarUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "display": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "extra": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "userId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "display",
+          "email",
+          "userId"
+        ],
+        "type": "object"
+      },
+      "serde_demo.models.Strict": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "int32",
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "serde_demo.models.TreeNode": {
+        "properties": {
+          "children": {
+            "items": {
+              "$ref": "#/components/schemas/serde_demo.models.TreeNode"
+            },
+            "type": "array"
+          },
+          "label": {
+            "type": "string"
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/serde_demo.models.TreeNode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "children",
+          "label",
+          "parent"
+        ],
+        "type": "object"
+      },
+      "serde_demo.models.UnitStruct": {
+        "type": "null"
+      },
+      "serde_demo.models.User": {
+        "properties": {
+          "alarm": {
+            "format": "time",
+            "type": "string"
+          },
+          "balance": {
+            "$ref": "#/components/schemas/serde_demo.models.Money"
+          },
+          "bio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "birthday": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "boxed": {
+            "type": "string"
+          },
+          "code": {
+            "items": {
+              "format": "int32",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          },
+          "computed": {
+            "format": "int32",
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "extra": {},
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "metadata": {},
+          "metrics": {
+            "additionalProperties": {
+              "format": "int32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "nickname": {
+            "type": "string"
+          },
+          "rc_shared": {
+            "type": "string"
+          },
+          "scores": {
+            "additionalProperties": {
+              "format": "int32",
+              "maximum": 2147483647,
+              "minimum": -2147483648,
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "shared": {
+            "items": {
+              "format": "int32",
+              "maximum": 2147483647,
+              "minimum": -2147483648,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "tags": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "alarm",
+          "balance",
+          "bio",
+          "birthday",
+          "boxed",
+          "code",
+          "computed",
+          "created_at",
+          "displayName",
+          "id",
+          "metadata",
+          "metrics",
+          "rc_shared",
+          "scores",
+          "shared",
+          "tags",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "serde_demo.models.User.Input": {
+        "properties": {
+          "alarm": {
+            "format": "time",
+            "type": "string"
+          },
+          "balance": {
+            "$ref": "#/components/schemas/serde_demo.models.Money"
+          },
+          "bio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "birthday": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "boxed": {
+            "type": "string"
+          },
+          "code": {
+            "items": {
+              "format": "int32",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "extra": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "metadata": {},
+          "metrics": {
+            "additionalProperties": {
+              "format": "int32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "nickname": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "password": {
+            "type": "string"
+          },
+          "rc_shared": {
+            "type": "string"
+          },
+          "scores": {
+            "additionalProperties": {
+              "format": "int32",
+              "maximum": 2147483647,
+              "minimum": -2147483648,
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "shared": {
+            "items": {
+              "format": "int32",
+              "maximum": 2147483647,
+              "minimum": -2147483648,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "tags": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "alarm",
+          "balance",
+          "boxed",
+          "code",
+          "created_at",
+          "displayName",
+          "id",
+          "metadata",
+          "metrics",
+          "password",
+          "rc_shared",
+          "scores",
+          "shared",
+          "tags",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "serde_demo.models.WithMap": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "serde_demo.payloads.CreateOrder": {
+        "properties": {
+          "coupon": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "customer": {
+            "maxLength": 40,
+            "minLength": 1,
+            "type": "string"
+          },
+          "discount": {
+            "format": "int32",
+            "maximum": 100,
+            "minimum": -10,
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "type": "array"
+          },
+          "note": {
+            "type": "string"
+          },
+          "orderNotes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "price_cents": {
+            "format": "int64",
+            "maximum": 9999,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "quantity": {
+            "format": "int32",
+            "maximum": 4294967295,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "customer",
+          "items",
+          "note",
+          "orderNotes",
+          "price_cents",
+          "quantity"
+        ],
+        "type": "object"
+      },
+      "serde_demo.payloads.DirectionalPayload": {
+        "properties": {
+          "dir_enum": {
+            "$ref": "#/components/schemas/serde_demo.enums.DirectionalEnum"
+          },
+          "directional": {
+            "$ref": "#/components/schemas/serde_demo.models.Directional"
+          }
+        },
+        "required": [
+          "dir_enum",
+          "directional"
+        ],
+        "type": "object"
+      },
+      "serde_demo.payloads.DirectionalPayload.Input": {
+        "properties": {
+          "dir_enum": {
+            "$ref": "#/components/schemas/serde_demo.enums.DirectionalEnum.Input"
+          },
+          "directional": {
+            "$ref": "#/components/schemas/serde_demo.models.Directional.Input"
+          }
+        },
+        "required": [
+          "dir_enum",
+          "directional"
+        ],
+        "type": "object"
+      },
+      "serde_demo.payloads.Health": {
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "version"
+        ],
+        "type": "object"
+      },
+      "serde_demo.payloads.ItemPath": {
+        "properties": {
+          "item_id": {
+            "format": "int32",
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tenant_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "tenant_id"
+        ],
+        "type": "object"
+      },
+      "serde_demo.payloads.SessionInfo": {
+        "properties": {
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject"
+        ],
+        "type": "object"
+      },
+      "serde_demo.routes.FullMenuResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/serde_demo.payloads.ItemPath"
+            },
+            "type": "array"
+          },
+          "restaurant_id": {
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F-]{36}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "restaurant_id"
+        ],
+        "type": "object"
+      },
+      "serde_demo.routes.OrderResponse": {
+        "properties": {
+          "dir_enum": {
+            "$ref": "#/components/schemas/serde_demo.enums.DirectionalEnum"
+          },
+          "dir_fields": {
+            "$ref": "#/components/schemas/serde_demo.enums.DirectionalFields"
+          },
+          "directional": {
+            "$ref": "#/components/schemas/serde_demo.models.Directional"
+          },
+          "event": {
+            "$ref": "#/components/schemas/serde_demo.enums.Event"
+          },
+          "id": {
+            "$ref": "#/components/schemas/serde_demo.enums.Id"
+          },
+          "maybe_contact": {
+            "$ref": "#/components/schemas/serde_demo.models.MaybeContact"
+          },
+          "message": {
+            "$ref": "#/components/schemas/serde_demo.enums.Message"
+          },
+          "newtype": {
+            "type": "string"
+          },
+          "order_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/serde_demo.models.User"
+          },
+          "page": {
+            "$ref": "#/components/schemas/serde_demo.models.Page.Of.serde_demo.models.User"
+          },
+          "pair": {
+            "$ref": "#/components/schemas/serde_demo.models.Pair"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/serde_demo.models.Profile"
+          },
+          "reexported": {
+            "$ref": "#/components/schemas/serde_demo.models.User"
+          },
+          "role": {
+            "$ref": "#/components/schemas/serde_demo.enums.Role"
+          },
+          "shape": {
+            "$ref": "#/components/schemas/serde_demo.enums.Shape"
+          },
+          "simple": {
+            "$ref": "#/components/schemas/serde_demo.enums.SimpleTagged"
+          },
+          "strict": {
+            "$ref": "#/components/schemas/serde_demo.models.Strict"
+          },
+          "tree": {
+            "$ref": "#/components/schemas/serde_demo.models.TreeNode"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/serde_demo.models.UnitStruct"
+          },
+          "with_map": {
+            "$ref": "#/components/schemas/serde_demo.models.WithMap"
+          },
+          "wrapped": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dir_enum",
+          "dir_fields",
+          "directional",
+          "event",
+          "id",
+          "maybe_contact",
+          "message",
+          "newtype",
+          "order_id",
+          "owner",
+          "page",
+          "pair",
+          "profile",
+          "reexported",
+          "role",
+          "shape",
+          "simple",
+          "strict",
+          "tree",
+          "unit",
+          "with_map",
+          "wrapped"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "apiKey": {
+        "in": "header",
+        "name": "X-API-Key",
+        "type": "apiKey"
+      },
+      "bearerAuth": {
+        "bearerFormat": "JWT",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "Fixture covering serde schema generation",
+    "title": "Serde Demo API",
+    "version": "2.0.0"
+  },
+  "routes": [
+    {
+      "handler": "directional",
+      "meta": {
+        "hasAuth": false,
+        "hasAuthorize": false,
+        "hasPolicyOrPermission": false,
+        "public": true,
+        "validate": false
+      },
+      "method": "POST",
+      "modulePath": "serde_demo::routes",
+      "operation": {
+        "operationId": "serde_demo::routes::directional",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/serde_demo.payloads.DirectionalPayload.Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/serde_demo.payloads.DirectionalPayload"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Directional rename request/response fixture."
+      },
+      "path": "/api/v1/directional"
+    },
+    {
+      "handler": "directional_fields",
+      "meta": {
+        "hasAuth": false,
+        "hasAuthorize": false,
+        "hasPolicyOrPermission": false,
+        "public": true,
+        "validate": false
+      },
+      "method": "POST",
+      "modulePath": "serde_demo::routes",
+      "operation": {
+        "operationId": "serde_demo::routes::directional_fields",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/serde_demo.enums.DirectionalFields.Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/serde_demo.enums.DirectionalFields"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Directional `rename_all_fields` request/response fixture."
+      },
+      "path": "/api/v1/directional-fields"
+    },
+    {
+      "handler": "empty_result",
+      "meta": {
+        "hasAuth": false,
+        "hasAuthorize": false,
+        "hasPolicyOrPermission": false,
+        "public": true,
+        "validate": false
+      },
+      "method": "DELETE",
+      "modulePath": "serde_demo::routes",
+      "operation": {
+        "operationId": "serde_demo::routes::empty_result",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "`Result<(), E>` unit success response."
+      },
+      "path": "/api/v1/empty"
+    },
+    {
+      "handler": "health",
+      "meta": {
+        "hasAuth": false,
+        "hasAuthorize": false,
+        "hasPolicyOrPermission": false,
+        "public": true,
+        "validate": false
+      },
+      "method": "GET",
+      "modulePath": "serde_demo::routes",
+      "operation": {
+        "description": "Overrides the handler documentation",
+        "operationId": "serde_demo::routes::health",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/serde_demo.payloads.Health"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "503": {
+            "description": "Service unavailable"
+          }
+        },
+        "summary": "Service health",
+        "tags": [
+          "system"
+        ]
+      },
+      "path": "/api/v1/health"
+    },
+    {
+      "handler": "echo_message",
+      "meta": {
+        "hasAuth": false,
+        "hasAuthorize": false,
+        "hasPolicyOrPermission": false,
+        "public": true,
+        "validate": false
+      },
+      "method": "POST",
+      "modulePath": "serde_demo::routes",
+      "operation": {
+        "operationId": "serde_demo::routes::echo_message",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/serde_demo.enums.Message.Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/serde_demo.enums.Message"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Echo a message."
+      },
+      "path": "/api/v1/messages"
+    },
+    {
+      "handler": "list_orders",
+      "meta": {
+        "hasAuth": false,
+        "hasAuthorize": false,
+        "hasPolicyOrPermission": false,
+        "public": true,
+        "validate": false
+      },
+      "method": "GET",
+      "modulePath": "serde_demo::routes",
+      "operation": {
+        "operationId": "serde_demo::routes::list_orders",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "maxLength": 50,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "includeArchived",
+            "required": true,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "min_price",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "max_price",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/serde_demo.models.Page.Of.serde_demo.models.User"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "List orders."
+      },
+      "path": "/api/v1/orders"
+    },
+    {
+      "handler": "create_order",
+      "meta": {
+        "hasAuth": true,
+        "hasAuthorize": true,
+        "hasPolicyOrPermission": true,
+        "public": false,
+        "validate": true
+      },
+      "method": "POST",
+      "modulePath": "serde_demo::routes",
+      "operation": {
+        "operationId": "serde_demo::routes::create_order",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/serde_demo.payloads.CreateOrder"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/serde_demo.routes.OrderResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Order already exists"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Create an order."
+      },
+      "path": "/api/v1/orders"
+    },
+    {
+      "handler": "plain",
+      "meta": {
+        "hasAuth": false,
+        "hasAuthorize": false,
+        "hasPolicyOrPermission": false,
+        "public": true,
+        "validate": false
+      },
+      "method": "GET",
+      "modulePath": "serde_demo::routes",
+      "operation": {
+        "operationId": "serde_demo::routes::plain",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/serde_demo.hidden_types.PlainResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Plain type without derives or serde attributes."
+      },
+      "path": "/api/v1/plain"
+    },
+    {
+      "handler": "plain_attributed",
+      "meta": {
+        "hasAuth": false,
+        "hasAuthorize": false,
+        "hasPolicyOrPermission": false,
+        "public": true,
+        "validate": false
+      },
+      "method": "GET",
+      "modulePath": "serde_demo::routes",
+      "operation": {
+        "operationId": "serde_demo::routes::plain_attributed",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/serde_demo.hidden_types.PlainAttributed"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Plain type with serde attributes but no derive."
+      },
+      "path": "/api/v1/plain-attributed"
+    },
+    {
+      "handler": "profile",
+      "meta": {
+        "hasAuth": false,
+        "hasAuthorize": false,
+        "hasPolicyOrPermission": false,
+        "public": true,
+        "validate": false
+      },
+      "method": "POST",
+      "modulePath": "serde_demo::routes",
+      "operation": {
+        "operationId": "serde_demo::routes::profile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/serde_demo.models.Profile.Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/serde_demo.models.Profile"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Profile as both request and response (flatten + rename_all)."
+      },
+      "path": "/api/v1/profiles"
+    },
+    {
+      "handler": "session",
+      "meta": {
+        "hasAuth": true,
+        "hasAuthorize": true,
+        "hasPolicyOrPermission": false,
+        "public": false,
+        "validate": false
+      },
+      "method": "GET",
+      "modulePath": "serde_demo::routes",
+      "operation": {
+        "operationId": "serde_demo::routes::session",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/serde_demo.payloads.SessionInfo"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "Session info (API-key protected)."
+      },
+      "path": "/api/v1/session"
+    },
+    {
+      "handler": "tenant_item",
+      "meta": {
+        "hasAuth": false,
+        "hasAuthorize": false,
+        "hasPolicyOrPermission": false,
+        "public": true,
+        "validate": false
+      },
+      "method": "GET",
+      "modulePath": "serde_demo::routes",
+      "operation": {
+        "operationId": "serde_demo::routes::tenant_item",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/serde_demo.payloads.Health"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Tenant-scoped item."
+      },
+      "path": "/api/v1/tenants/{tenant_id}/items/{item_id}"
+    },
+    {
+      "handler": "upsert_user",
+      "meta": {
+        "hasAuth": false,
+        "hasAuthorize": false,
+        "hasPolicyOrPermission": false,
+        "public": true,
+        "validate": true
+      },
+      "method": "POST",
+      "modulePath": "serde_demo::routes",
+      "operation": {
+        "operationId": "serde_demo::routes::upsert_user",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/serde_demo.models.User.Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/serde_demo.models.User"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation Failed"
+          }
+        },
+        "summary": "Upsert a user."
+      },
+      "path": "/api/v1/users"
+    },
+    {
+      "handler": "audit",
+      "meta": {
+        "hasAuth": true,
+        "hasAuthorize": true,
+        "hasPolicyOrPermission": true,
+        "public": false,
+        "validate": false
+      },
+      "method": "GET",
+      "modulePath": "serde_demo::controllers::admin",
+      "operation": {
+        "description": "Requires the admin permission.",
+        "operationId": "serde_demo::controllers::admin::audit",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/serde_demo.enums.Event"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "List audit events."
+      },
+      "path": "/api/v2/audit"
+    },
+    {
+      "handler": "create_audit",
+      "meta": {
+        "hasAuth": true,
+        "hasAuthorize": true,
+        "hasPolicyOrPermission": true,
+        "public": false,
+        "validate": false
+      },
+      "method": "POST",
+      "modulePath": "serde_demo::controllers::admin",
+      "operation": {
+        "operationId": "serde_demo::controllers::admin::create_audit",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/serde_demo.payloads.Health"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Create an audit event."
+      },
+      "path": "/api/v2/audit"
+    },
+    {
+      "handler": "health",
+      "meta": {
+        "hasAuth": false,
+        "hasAuthorize": false,
+        "hasPolicyOrPermission": false,
+        "public": true,
+        "validate": false
+      },
+      "method": "GET",
+      "modulePath": "serde_demo::controllers::admin",
+      "operation": {
+        "operationId": "serde_demo::controllers::admin::health",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/serde_demo.payloads.Health"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Public health probe inside the controller (opts out of all rules)."
+      },
+      "path": "/api/v2/health"
+    },
+    {
+      "handler": "me",
+      "meta": {
+        "hasAuth": true,
+        "hasAuthorize": true,
+        "hasPolicyOrPermission": false,
+        "public": false,
+        "validate": false
+      },
+      "method": "GET",
+      "modulePath": "serde_demo::controllers::admin",
+      "operation": {
+        "operationId": "serde_demo::controllers::admin::me",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/serde_demo.models.User"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Authenticated-only handler (`#[skip_authorize]` drops policy checks)."
+      },
+      "path": "/api/v2/me"
+    },
+    {
+      "handler": "ping",
+      "meta": {
+        "hasAuth": true,
+        "hasAuthorize": true,
+        "hasPolicyOrPermission": true,
+        "public": false,
+        "validate": false
+      },
+      "method": "GET",
+      "modulePath": "serde_demo::controllers::admin::nested",
+      "operation": {
+        "operationId": "serde_demo::controllers::admin::nested::ping",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Nested plain module adds its name to the prefix."
+      },
+      "path": "/api/v2/nested/ping"
+    },
+    {
+      "handler": "purge_cache",
+      "meta": {
+        "hasAuth": false,
+        "hasAuthorize": false,
+        "hasPolicyOrPermission": false,
+        "public": true,
+        "validate": false
+      },
+      "method": "DELETE",
+      "modulePath": "serde_demo::routes",
+      "operation": {
+        "operationId": "serde_demo::routes::purge_cache",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Cache already purged"
+          }
+        },
+        "summary": "Purge the cache."
+      },
+      "path": "/cache"
+    },
+    {
+      "handler": "key",
+      "meta": {
+        "hasAuth": false,
+        "hasAuthorize": false,
+        "hasPolicyOrPermission": false,
+        "public": true,
+        "validate": false
+      },
+      "method": "GET",
+      "modulePath": "serde_demo::routes",
+      "operation": {
+        "operationId": "serde_demo::routes::key",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Tuple path extractor."
+      },
+      "path": "/keys/{id}/{name}"
+    },
+    {
+      "handler": "noop",
+      "meta": {
+        "hasAuth": false,
+        "hasAuthorize": false,
+        "hasPolicyOrPermission": false,
+        "public": true,
+        "validate": false
+      },
+      "method": "GET",
+      "modulePath": "serde_demo::routes",
+      "operation": {
+        "operationId": "serde_demo::routes::noop",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "Unit response."
+      },
+      "path": "/noop"
+    },
+    {
+      "handler": "ping",
+      "meta": {
+        "hasAuth": false,
+        "hasAuthorize": false,
+        "hasPolicyOrPermission": false,
+        "public": true,
+        "validate": false
+      },
+      "method": "GET",
+      "modulePath": "serde_demo::routes",
+      "operation": {
+        "operationId": "serde_demo::routes::ping",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Raw text response."
+      },
+      "path": "/ping"
+    },
+    {
+      "handler": "status",
+      "meta": {
+        "hasAuth": false,
+        "hasAuthorize": false,
+        "hasPolicyOrPermission": false,
+        "public": false,
+        "validate": false
+      },
+      "method": "GET",
+      "modulePath": "serde_demo::controllers::public_api",
+      "operation": {
+        "operationId": "serde_demo::controllers::public_api::status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/serde_demo.payloads.Health"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        }
+      },
+      "path": "/public/status"
+    },
+    {
+      "handler": "menu",
+      "meta": {
+        "hasAuth": true,
+        "hasAuthorize": true,
+        "hasPolicyOrPermission": false,
+        "public": false,
+        "validate": false
+      },
+      "method": "GET",
+      "modulePath": "serde_demo::routes",
+      "operation": {
+        "operationId": "serde_demo::routes::menu",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "restaurant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^[0-9a-fA-F-]{36}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/serde_demo.routes.FullMenuResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Protected menu endpoint."
+      },
+      "path": "/restaurants/{restaurant_id}/menu"
+    }
+  ],
+  "servers": [
+    {
+      "description": "Production",
+      "url": "https://api.example.test"
+    }
+  ],
+  "tags": [
+    {
+      "description": "Operational endpoints",
+      "name": "system"
+    }
+  ]
+}

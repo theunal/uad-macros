@@ -1,4 +1,4 @@
 [workspace]
 resolver = "3"
-members = ["uad", "uad-macros"]
+members = ["uad", "uad-macros", "uad-openapi", "examples/restaurant-menu"]
 exclude = ["examples/example-http-server"]

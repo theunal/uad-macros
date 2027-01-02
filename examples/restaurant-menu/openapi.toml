@@ -1,0 +1,24 @@
+[info]
+title = "Restaurant Menu API"
+version = "1.0.0"
+description = "Example application demonstrating uad OpenAPI generation"
+
+[[servers]]
+url = "https://api.example.test"
+description = "Production"
+
+[security_schemes.bearerAuth]
+type = "http"
+scheme = "bearer"
+bearerFormat = "JWT"
+
+[[security]]
+bearerAuth = []
+
+[[tags]]
+name = "restaurants"
+description = "Restaurant menu operations"
+
+[routes."GET /restaurants/{restaurant_id}/menu"]
+tags = ["restaurants"]
+

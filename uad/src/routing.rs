@@ -38,6 +38,8 @@ pub struct RouteRegistrar {
     pub path: &'static str,
     pub middlewares: &'static [MiddlewareKind],
     pub public: bool,
+    #[cfg(feature = "openapi")]
+    openapi: Option<&'static crate::openapi::RouteMeta>,
     payload: &'static (dyn Any + Send + Sync),
 }
 
@@ -54,8 +56,24 @@ impl RouteRegistrar {
             path,
             middlewares,
             public,
+            #[cfg(feature = "openapi")]
+            openapi: None,
             payload,
         }
+    }
+
+    /// Attaches the OpenAPI metadata recorded by the route macro.
+    #[cfg(feature = "openapi")]
+    pub const fn with_openapi(mut self, meta: &'static crate::openapi::RouteMeta) -> Self {
+        self.openapi = Some(meta);
+        self
+    }
+
+    /// OpenAPI metadata recorded by the route macro, if the `openapi` feature
+    /// was enabled when this route was expanded.
+    #[cfg(feature = "openapi")]
+    pub fn openapi_meta(&self) -> Option<&'static crate::openapi::RouteMeta> {
+        self.openapi
     }
 
     /// Returns the typed payload, panicking with a clear message when the

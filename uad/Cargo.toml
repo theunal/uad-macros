@@ -1,6 +1,6 @@
 [package]
 name = "uad"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 description = "Batteries-included Axum framework: attribute routing, controllers, authorization, validation and runtime glue"
 repository = "https://github.com/theunal/uad-macros"
@@ -10,8 +10,12 @@ license = "MIT OR Apache-2.0"
 keywords = ["axum", "routing", "web", "framework", "macros"]
 categories = ["web-programming"]
 
+[features]
+default = []
+openapi = ["uad-macros/openapi"]
+
 [dependencies]
-uad-macros = { path = "../uad-macros", version = "0.4.1" }
+uad-macros = { path = "../uad-macros", version = "0.4.2" }
 axum = "0.8.9"
 inventory = "0.3.29"
 serde = { version = "1.0.230", features = ["derive"] }

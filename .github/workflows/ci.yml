@@ -51,12 +51,12 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Run clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
       - name: Run tests
         # The UI snapshots are compiler-version specific and run in the pinned
         # `ui` job instead of on stable.
-        run: cargo test --workspace --lib --test routes --test head --test validator --test conflicts --test body --test openapi
+        run: cargo test --workspace --all-features --lib --test routes --test head --test validator --test conflicts --test body --test openapi --test openapi_missing_meta --test openapi_duplicate --test fixtures --test schema --test validation --test diagnostics
 
   msrv:
     name: Check MSRV (1.100.1)
@@ -73,6 +73,9 @@ jobs:
 
       - name: Check
         run: cargo check --workspace --all-targets
+
+      - name: Check all features
+        run: cargo check --workspace --all-targets --all-features
 
   ui:
     name: UI snapshots (1.100.1)
@@ -111,15 +114,18 @@ jobs:
         run: |
           set -euo pipefail
           tag_version="${GITHUB_REF_NAME#v}"
-          crate_version="$(cargo metadata --no-deps --format-version 1 \
+          macros_version="$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name == "uad-macros") | .version')"
+          openapi_version="$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "uad-openapi") | .version')"
           uad_version="$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name == "uad") | .version')"
-          echo "Tag version:   ${tag_version}"
-          echo "Crate version: ${crate_version}"
-          echo "uad version:   ${uad_version}"
-          if [ "${tag_version}" != "${crate_version}" ] || [ "${tag_version}" != "${uad_version}" ]; then
-            echo "::error::Tag ${GITHUB_REF_NAME} does not match the Cargo.toml versions (${crate_version}, ${uad_version}). Bump Cargo.toml and re-tag."
+          echo "Tag version:    ${tag_version}"
+          echo "macros version: ${macros_version}"
+          echo "openapi version: ${openapi_version}"
+          echo "uad version:    ${uad_version}"
+          if [ "${tag_version}" != "${macros_version}" ] || [ "${tag_version}" != "${openapi_version}" ] || [ "${tag_version}" != "${uad_version}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match the Cargo.toml versions (${macros_version}, ${openapi_version}, ${uad_version}). Bump Cargo.toml and re-tag."
             exit 1
           fi
 
@@ -128,16 +134,22 @@ jobs:
           set -euo pipefail
           macros_version="$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name == "uad-macros") | .version')"
-          if cargo info --registry crates-io "uad-macros@${macros_version}" >/dev/null 2>&1; then
-            # Resuming a partially completed release: the dependency is already
-            # on crates.io, so `uad` can be verified against it directly.
+          openapi_version="$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "uad-openapi") | .version')"
+          if cargo info --registry crates-io "uad-macros@${macros_version}" >/dev/null 2>&1 \
+            && cargo info --registry crates-io "uad-openapi@${openapi_version}" >/dev/null 2>&1; then
+            # Resuming a partially completed release: the dependencies are
+            # already on crates.io, so each crate can be verified directly.
             cargo package --locked -p uad-macros
+            cargo package --locked -p uad-openapi
             cargo package --locked -p uad
           else
-            # First publish attempt: verify `uad` against a temporary local
-            # registry containing this release's `uad-macros`, instead of
-            # resolving the not-yet-published version from crates.io.
-            cargo package --locked --workspace
+            # First publish attempt: verify the workspace against a temporary
+            # local registry containing this release's unpublished crates,
+            # instead of resolving not-yet-published versions from crates.io.
+            # The example is publish=false and depends on path crates, so it
+            # is excluded from packaging.
+            cargo package --locked --workspace --exclude restaurant-menu
           fi
 
   publish:
@@ -168,17 +180,24 @@ jobs:
         # Publish in dependency order and skip crates whose version is already
         # on crates.io, so a re-run after a partial release only uploads the
         # missing crate. `cargo publish` waits for the index to show the
-        # uploaded crate before returning, so `uad` sees `uad-macros`.
+        # uploaded crate before returning, so `uad` sees its dependencies.
         run: |
           set -euo pipefail
           macros_version="$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name == "uad-macros") | .version')"
+          openapi_version="$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "uad-openapi") | .version')"
           uad_version="$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name == "uad") | .version')"
           if cargo info --registry crates-io "uad-macros@${macros_version}" >/dev/null 2>&1; then
             echo "uad-macros ${macros_version} is already published; skipping"
           else
             cargo publish --locked -p uad-macros
+          fi
+          if cargo info --registry crates-io "uad-openapi@${openapi_version}" >/dev/null 2>&1; then
+            echo "uad-openapi ${openapi_version} is already published; skipping"
+          else
+            cargo publish --locked -p uad-openapi
           fi
           if cargo info --registry crates-io "uad@${uad_version}" >/dev/null 2>&1; then
             echo "uad ${uad_version} is already published; skipping"

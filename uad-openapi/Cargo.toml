@@ -1,0 +1,22 @@
+[package]
+name = "uad-openapi"
+version = "0.4.2"
+edition = "2024"
+description = "Build-time OpenAPI 3.1 schema scanner for the uad Axum framework"
+repository = "https://github.com/theunal/uad-macros"
+documentation = "https://docs.rs/uad-openapi"
+readme = "../README.md"
+license = "MIT OR Apache-2.0"
+keywords = ["axum", "openapi", "schema", "build-dependencies"]
+categories = ["web-programming"]
+
+[dependencies]
+proc-macro2 = { version = "1.0.113", features = ["span-locations"] }
+quote = "1.0.47"
+serde_json = "1.0.158"
+syn = { version = "3.0.15", features = ["full"] }
+toml = "1.2.3"
+
+[dev-dependencies]
+jsonschema = { version = "0.68.0", default-features = false }
+tempfile = "3.27.0"

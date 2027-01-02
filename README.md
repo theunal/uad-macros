@@ -1,27 +1,38 @@
 # uad
 
 `uad` is a batteries-included Axum framework for writing REST APIs with
-attribute macros. The repository is a Cargo workspace with two crates:
+attribute macros. The repository is a Cargo workspace with three publishable
+crates and an example crate:
 
 - **`uad`** (`uad/`) — runtime crate: route registration and router builder,
-  authorization policies, validation helpers, default state and OpenAPI-ready
-  extension points. It re-exports every macro, so an application adds **only
-  `uad`**.
+  authorization policies, validation helpers, default state and OpenAPI
+  runtime merging. It re-exports every macro, so an application adds **only
+  `uad`** as a normal dependency. The optional `openapi` feature enables typed
+  route metadata and runtime merging of build-time schemas.
 - **`uad-macros`** (`uad-macros/`) — the `proc-macro` crate: `get`/`post`/…,
   `controller`, `middleware`, `authorize`, `public`, `skip_authorize`,
   `validator`. It emits framework types through `::uad::...` and keeps
   application-owned types (`crate::state::AppState`,
-  `crate::domain::permission::Permission`) on their `crate::` paths.
+  `crate::domain::permission::Permission`) on their `crate::` paths. With its
+  `openapi` feature (forwarded by `uad/openapi`) route macros also record
+  OpenAPI metadata on each registration.
+- **`uad-openapi`** (`uad-openapi/`) — build-time OpenAPI 3.1 schema scanner.
+  Applications add it as a **`build-dependency`** only; it scans the
+  application's Rust sources with `syn`, resolves modules, imports, re-exports,
+  type aliases and single-field newtypes, reads serde/validation attributes
+  when present (otherwise using Rust names), and writes
+  `$OUT_DIR/schemas.json` for the `uad` runtime to merge. It never modifies
+  source files and does not require or generate serde derives/implementations.
 
 ```toml
 [dependencies]
-uad = "0.4.1"
+uad = "0.4.2"
 ```
 
 ## Quick start
 
 ```rust
-// Cargo.toml: uad = "0.4.1" (the only dependency you add)
+// Cargo.toml: uad = "0.4.2" (the only dependency you add)
 use std::sync::Arc;
 use axum::Extension;
 use uad::auth::{Authorization, HasPermissions, Policy};
@@ -144,10 +155,13 @@ directly below the owner instead of using a thread-local side channel.
 | `uad/src/validation.rs` | `Validator`, `validate_entity`, `ValidationError`. |
 | `uad/src/state.rs` | Default extensible `AppState`. |
 | `uad/src/error.rs` | `ApiError`, `ApiResult`, RFC 7807 `ProblemDetails`. |
+| `uad/src/openapi.rs` | Minimal `OpenApi::from_inventory` document (feature off) and `OpenApi::from_bundle` runtime merge/verification plus `schemas!` (feature `openapi`). |
 | `uad-macros/src/lib.rs` | Proc-macro entry points (`get`, `post`, …, `controller`, `middleware`, `authorize`, `public`, `validator`). |
 | `uad-macros/src/router/*.rs` | Route/controller/middleware/authorize expansion and attribute helpers. |
 | `uad-macros/src/validator/mod.rs` | `#[validator(Validator, param)]` expansion and parameter lookup. |
+| `uad-openapi/src/*.rs` | Build-time source scanner, `openapi.toml` parser, type resolver, schema/component generator and `Builder` (`uad-openapi` crate). |
 | `uad/tests/` | Route, body, head, validator, conflict, OpenAPI and trybuild UI tests (see [Tests](#tests)). |
+| `examples/restaurant-menu/` | End-to-end OpenAPI example: `uad` with `openapi`, `uad-openapi` in `build.rs`, `openapi.toml`, runtime merge and an OpenAPI 3.1 validator test. |
 
 ## Macros
 
@@ -802,35 +816,354 @@ The macros reject, among others:
 
 ## OpenAPI export
 
-`uad::openapi::OpenApi::from_inventory(title, version)` produces a minimal
-OpenAPI 3.1 document from the route registrations with **no extra handler
-annotations**: the route/controller macros already record the HTTP method and
-full (prefixed) path in each `inventory` entry, so `#[get("/list")]` inside
-`#[controller("/api/v1")]` appears as `GET /api/v1/list`.
+OpenAPI 3.1 generation has two layers. Without the `openapi` feature, the
+existing minimal `OpenApi::from_inventory(title, version)` remains available
+unchanged: it lists every registered path and method with a `200 OK` response
+and nothing else.
+
+With the `openapi` feature enabled on `uad`, route macros also record typed
+metadata (handler, `module_path!()`, file/line, extractors, return type,
+validation/auth flags, doc comment) and the application merges that runtime
+registration with schemas generated at build time by `uad-openapi`.
+`uad-openapi` does not require any derive on application structs or enums: it
+finds types with `syn` anywhere under `src` and reads serde attributes when
+they are present, otherwise it uses Rust field/variant names and serde's
+default layout. It never changes source files and never generates serde
+derives or implementations; runtime serialization remains the application's
+responsibility (for example with its own serde derives or manual impls).
+
+### Setup
+
+```toml
+[dependencies]
+uad = { version = "0.4.2", features = ["openapi"] }
+
+[build-dependencies]
+uad-openapi = "0.4.2"
+```
+
+`build.rs` in the application crate:
+
+```rust
+fn main() {
+    if let Err(error) = uad_openapi::Builder::new().generate() {
+        panic!("failed to generate OpenAPI metadata: {error}");
+    }
+}
+```
+
+`Builder` defaults to `CARGO_MANIFEST_DIR/src` as the source root,
+`<manifest>/openapi.toml` as the configuration and `$OUT_DIR/schemas.json` as
+the output. The optional methods are:
+
+| Method | Effect |
+|---|---|
+| `.manifest_dir(dir)` | Application directory used to resolve `src/`, `openapi.toml` and relative extra crates. |
+| `.src(dir_or_root)` | Override the source root (a directory containing `lib.rs`/`main.rs`, or a single file). |
+| `.extra_crate(dir_or_src)` | Scan an additional workspace crate (its `Cargo.toml` gives the crate name; repeatable). |
+| `.config(path)` | Use a different `openapi.toml`. |
+| `.generate_to(dir)` | Write `schemas.json` to `dir` instead of `$OUT_DIR`. |
+
+`generate()` writes pretty-printed, deterministically sorted JSON and emits
+`cargo:rerun-if-changed` for the application `Cargo.toml`, `openapi.toml`, every
+scanned source file and every extra crate directory. Schemas are embedded at
+compile time with `uad::openapi::schemas!()` (expands to
+`include_str!(concat!(env!("OUT_DIR"), "/schemas.json"))`; call it in the
+application crate whose build script generated the bundle) and merged with the
+binary's route registrations:
 
 ```rust
 use uad::openapi::OpenApi;
 
-#[get("/openapi.json")]
-pub async fn openapi() -> uad::axum::Json<OpenApi> {
-    uad::axum::Json(OpenApi::from_inventory("My API", "1.0"))
-}
+let api = OpenApi::from_bundle(uad::openapi::schemas!())
+    .expect("schemas.json is out of date; rebuild the application");
+let json: String = api.to_json();
 
-let dump: String = OpenApi::from_inventory("My API", "1.0").to_json();
+// Or serve it directly (`OpenApi` implements `Serialize`):
+#[get("/openapi.json")]
+#[public]
+async fn openapi() -> uad::axum::Json<OpenApi> {
+    uad::axum::Json(
+        OpenApi::from_bundle(uad::openapi::schemas!())
+            .expect("schemas.json is out of date; rebuild the application"),
+    )
+}
 ```
 
-Each path gets a `responses` entry (`200 OK`) for every registered method. This
-is intentionally minimal — request/response schemas, descriptions and examples
-need type metadata (planned via `utoipa` integration).
+`from_bundle` returns `Result<OpenApi, OpenApiError>` and refuses to guess: a
+runtime-registered route missing from `schemas.json`, a route registered
+without metadata (for example when `uad`'s `openapi` feature is not enabled),
+stale `public`/`validate`/auth metadata, an `operationId` mismatch, duplicate
+runtime registrations, malformed JSON or a missing required 400/401/403 response
+or security entry all fail with the route and source location. `from_inventory`
+still works as the minimal runtime-only document when the feature is on.
+
+### `openapi.toml`
+
+All non-derivable information lives here. An `[info]` table with string `title`
+and `version` is required; other info keys (`description`, etc.) are copied
+verbatim. Unknown top-level keys, route-override keys and response-override
+keys are errors, and every route override must match a scanned route
+(`METHOD /full/openapi/path`, including controller prefixes). The supported
+tables are:
+
+```toml
+[info]
+title = "My API"
+version = "1.0.0"
+description = "Copied into the OpenAPI info object"
+
+[[servers]]
+url = "https://api.example.test"
+description = "Production"
+
+[[tags]]
+name = "orders"
+description = "Order operations"
+
+[security_schemes.bearerAuth]
+type = "http"
+scheme = "bearer"
+bearerFormat = "JWT"
+
+# Default requirement for protected operations (not emitted at document root).
+[[security]]
+bearerAuth = []
+
+# Schema for a manually serialized/custom type or newtype override. Keys are
+# canonical paths (`crate::...` is resolved against the scanned crate; the
+# module path without the crate prefix also matches). The table itself is the
+# schema, or wrap it as `schema = { ... }`.
+[types."crate::models::CustomId"]
+type = "string"
+format = "uuid"
+pattern = "^[0-9a-fA-F-]{36}$"
+
+[routes."GET /restaurants/{restaurant_id}/menu"]
+summary = "Override the doc-comment summary"
+description = "Override the doc-comment description"
+tags = ["orders"]
+success_status = 200              # default is 200; any 100-599 code or "default"
+security = [{ bearerAuth = [] }]  # overrides [security] for this operation
+# `extra_responses` is accepted as an alias for `responses`.
+[routes."GET /restaurants/{restaurant_id}/menu".responses.404]
+description = "Restaurant not found"
+content_type = "application/problem+json" # default application/json
+schema = { "$ref" = "#/components/schemas/ProblemDetails" }
+```
+
+`[security_schemes.<name>]` objects are emitted as OpenAPI security schemes
+verbatim. `[security]` is applied per protected operation rather than at the
+document root, so `#[public]` and unauthenticated operations never inherit it.
+A protected route must resolve to a non-empty `[security]` (or route-level
+`security` override); every referenced scheme must be defined under
+`[security_schemes]`. A `#[public]` or unauthenticated route cannot set
+security. Error responses in `openapi.toml` replace/supplement generated ones;
+a response override can change `description`, `content_type` and `schema`.
+
+### What is scanned and generated
+
+- **Modules and names.** The scanner starts at `src/lib.rs` or `src/main.rs`,
+  reads modules declared as `mod name;` from `name.rs`/`name/mod.rs`,
+  `#[path = "..."]` modules, inline modules and nested modules, and extra
+  crates passed to `.extra_crate`. It resolves local `use` imports, glob
+  imports, `pub use` re-exports and type aliases (expanded inline). The crate
+  name comes from `[lib].name` or `[package].name` with `-` normalized to `_`.
+- **Route macros.** `#[get]`, `#[post]`, `#[put]`, `#[delete]`, `#[patch]`,
+  `#[head]`, `#[options]` (including qualified forms such as `#[uad::get]`),
+  controller prefixes/nesting, controller `#[middleware(auth)]` /
+  `#[authorize]` inheritance, `#[public]`, `#[skip_authorize]`, and `///` doc
+  comments (first paragraph becomes `summary`, remaining paragraphs
+  `description`; `openapi.toml` overrides both). `operationId` is
+  `module_path!()::handler`.
+- **Rust types.** Primitives (`bool`, `char`, `str`/`String`, `i8`–`i128`,
+  `u8`–`u128`, `isize`/`usize` as 64-bit, `f32`/`f64`), `()`, `Option`, `Vec`,
+  slices, arrays with literal lengths, tuples, `HashMap`/`BTreeMap` (JSON object
+  keys may be string-like, integer, or a `[types]` override whose schema type is
+  `string` or `integer`), `Box`/`Arc`/`Rc`, `uuid::Uuid`,
+  `chrono::DateTime<Tz>`/`NaiveDateTime`/`NaiveDate`/`NaiveTime`,
+  `serde_json::Value`, type aliases, and user structs/enums. Named-field,
+  tuple, newtype, unit and `#[serde(transparent)]` structs are supported.
+  Single-field tuple structs (including private fields such as
+  `struct Id(String);`) and `#[serde(transparent)]` structs with one active
+  field are newtypes: their inner type's schema (or an explicit `[types]`
+  override) is used inline at every use site, recursively through nested
+  newtypes, generic wrappers and aliases, and they do not get a component of
+  their own. Named single-field structs without `transparent` remain objects.
+  If a newtype has a hand-written `Serialize`/`Deserialize` impl (short or
+  qualified trait path) or a serde conversion marker (container
+  `from`/`try_from`/`into` or field
+  `with`/`serialize_with`/`deserialize_with`), inference is refused with a
+  `file:line` error naming the required `[types."crate::..."]` override; the
+  override takes precedence and is emitted inline. Recursive newtype cycles are
+  located errors rather than silent `$ref` fallbacks. Generic types are
+  instantiated for the concrete arguments used. Recursive types use `$ref` and
+  are supported; a recursive type that would have to be inlined (e.g. through
+  `#[serde(flatten)]`) is rejected.
+- **Component naming.** Components are named by the canonical path with `.` as
+  the module separator, e.g. `serde_demo.models.User` or
+  `serde_demo.models.Money`. Request and response schemas are generated
+  separately when a type serializes differently in each direction; if they are
+  equivalent they share the base name, otherwise the response keeps the base
+  name and the request gets `.Input` (`serde_demo.models.User.Input`). Generic
+  instantiations append `.Of.<canonical arg names>`
+  (`serde_demo.models.Page.Of.serde_demo.models.User`). Name collisions are an
+  error, type aliases expand inline to their target type and do not get a
+  component of their own, unreachable components are pruned, and
+  `ProblemDetails` is always emitted.
+- **Serde.** Container: `rename`, `rename_all`, `rename_all_fields` (including
+  directional `(serialize = ..., deserialize = ...)`), `tag`, `content`,
+  `untagged`, `transparent`, `deny_unknown_fields`, `default`. Container
+  conversion markers `from`, `try_from` and `into`, and field custom serde
+  markers `with`, `serialize_with` and `deserialize_with`, are detected and
+  require a `[types]` override for the containing type; for newtypes they fail
+  at the marker location without one. All serde rename
+  rules (`lowercase`, `UPPERCASE`, `PascalCase`, `camelCase`, `snake_case`,
+  `SCREAMING_SNAKE_CASE`, `kebab-case`, `SCREAMING-KEBAB-CASE`) are supported
+  for fields and variants. Field: `rename`,
+  `skip`, `skip_serializing`, `skip_deserializing`, `skip_serializing_if`
+  (omitted from `required` in response schemas and strips `null` from an
+  optional field there), `default`, `flatten` (named-field structs and maps).
+  Variant: `rename`, `rename_all` (for fields of struct variants), `skip`,
+  `skip_serializing`, `skip_deserializing`. Enums support all serde tagging
+  forms: external, internal (`tag`), adjacent (`tag` + `content`) and
+  `untagged`, including unit, newtype, tuple and struct variants. None of
+  these attributes or a serde derive is required: the scanner discovers every
+  struct/enum under `src` (and extra crates), applies serde attributes when
+  present, and otherwise uses the Rust identifiers with serde's default
+  external enum tagging. It does not generate serde implementations or modify
+  source files.
+- **Validation.** `#[derive(Validate)]` field rules are converted into schema
+  constraints: `required` adds the field to `required` (and makes an
+  `Option<T>` non-nullable, or adds `minLength`/`minItems` 1 for strings/arrays),
+  `max_length = N` becomes `maxLength` (strings) or `maxItems` (arrays), and
+  `range(min = N, max = N)` becomes `minimum`/`maximum` (integer bounds are also
+  intersected with the primitive type's range). Invalid rule/type combinations
+  are errors.
+- **Extractors.** `#[body]` or an explicit `Json<T>` body becomes
+  `requestBody` with `application/json` and `required: true` (at most one body);
+  parameter markers `#[query]`/`Query<T>` produce query parameters from a
+  named-field struct; `#[path]`/`Path<T>` produce path parameters matching the
+  route's `{placeholders}` (single scalar, tuple of matching length, or
+  named-field struct matched by serialized field names); `#[auth]`/`#[service]`/
+  `#[state]` and `State`/`Extension` extractors are ignored for schemas while
+  `CurrentUser`/`#[auth]` still count as requiring auth.
+- **Return types.** `ApiResult<T>` (also with a nested `Json<T>`), `Json<T>`,
+  `Result<Json<T>, E>`, `Result<(), E>`, `&str`/`String` (`text/plain`
+  string), and `()`/no return type (no content) are supported. Any other return
+  type is a build error. Successful responses default to `200`;
+  `success_status` can change it and `204` omits the body. `#[validate]` adds
+  `400 Validation Failed`, auth adds `401 Unauthorized`, and policy/permission
+  authorization adds `403 Forbidden`, all as `application/problem+json` with
+  `#/components/schemas/ProblemDetails`. `#[validator(...)]` custom validators
+  are not modeled as a status code (only the `#[validate]` marker triggers
+  `400`).
+- **Security and statuses.** `#[authorize]` (including controller-inherited and
+  `#[skip_authorize]`), `#[middleware(auth)]`, `#[auth]` or `CurrentUser`
+  determine whether a route is protected and gets a `security` requirement;
+  bare `#[authorize]`/auth yields `401`, policy or permission requirements also
+  yield `403`. `#[public]` routes get neither `security` nor 401/403.
+- **Runtime verification.** `OpenApi::from_bundle` uses the compiled
+  `inventory` registrations as the source of truth for paths/methods and
+  verifies each against the bundle: route presence, `modulePath`/handler,
+  public/validate/auth flags, `operationId`, security presence/absence and the
+  required 400/401/403 responses. Inactive `#[cfg]`-gated routes present in
+  `schemas.json` but not compiled into the binary are not emitted in the final
+  document.
+
+### Explicitly unsupported / limitations
+
+These are diagnosed as errors (with `file:line` when source-related) or noted
+approximations, not silently guessed:
+
+- **Unresolved or unsupported Rust types.** Types from crates that are neither
+  the application, built-in (std/alloc, `uuid`, `chrono`, `serde_json`, `uad`
+  wrappers), nor listed via `.extra_crate` must be described with
+  `[types."..."]`; otherwise generation fails. Associated types (`T::Assoc`),
+  const generic arguments, unsupported generic arguments, unresolved imports,
+  re-exports or type aliases, and unusual Rust type forms (trait objects,
+  `impl Trait`, function pointers, etc.) fail with file and line. Types are
+  inferred from their Rust definitions whether or not they derive
+  `Serialize`/`Deserialize`. Hand-written `Serialize`/`Deserialize` impls are
+  scanned: for newtypes, inference from the inner field is refused without a
+  `[types]` override (the error points at the impl and names the required
+  override key); with an override, schema generation uses the override inline.
+  For non-newtype types, manual implementations that change the wire format
+  relative to their definitions are never executed or inferred - describe them
+  with `[types]`. The scanner only reads sources: it never modifies a source
+  file and never generates serde derives or implementations.
+- **Unsupported serde attributes.** Container attributes outside the supported
+  list (`remote`, `bound`, `expecting`, `crate`, etc.), field attributes
+  outside the list (`borrow`, `bound`, `getter`, etc.), and variant attributes
+  such as `other` or `untagged` are rejected. Manual conversion markers
+  (container `from`/`try_from`/`into`; field
+  `with`/`serialize_with`/`deserialize_with`) are recognized as custom
+  serialization and rejected with a located error unless the containing type
+  has a `[types]` override. Qualified serde attributes (`#[serde::...]`) are
+  rejected. `tag`/`content`/`untagged`
+  on a struct, `content` without `tag`, `untagged` with `tag`, `tag == content`,
+  `transparent` on an enum, and `transparent` without exactly one non-skipped
+  field are errors.
+- **`#[serde(flatten)]` limits.** Only named-field structs and
+  `HashMap`/`BTreeMap` with representable JSON keys are supported; tuple/enum
+  flatten targets, `Option<HashMap/BTreeMap>`, flatten on tuple fields, validate
+  rules on flattened fields and recursive flattened objects are errors.
+  Multiple flattened maps must have identical value schemas, and duplicate
+  resulting property names are errors. `#[serde(flatten)] Option<Struct>` is
+  approximated by inlining the struct with all its fields optional (cleared
+  `required`) — it does not model an all-or-nothing optional object. Flattened
+  children's `deny_unknown_fields` is ignored by the outer object.
+- **Extractor/path limits.** Only one `Path` extractor per handler is supported;
+  multiple `Path` extractors are an error, as are route placeholders without a
+  path extractor or a path extractor without placeholders. `Path<Struct>` maps
+  parameters by serialized field names and rejects overrides, flatten and
+  non-named-field structs. `Query` requires a named-field struct: maps,
+  tuples/scalars, overrides, flatten of maps and duplicate query parameter names
+  are errors. Axum escaped literal braces (`{{...}}`) cannot be represented as
+  OpenAPI path templates and are rejected. There is no way to mark a request
+  body optional; `requestBody.required` is always true.
+- **Return/status limits.** Custom success statuses and extra error responses
+  come only from `openapi.toml`; they are never guessed from handler code.
+  `#[validator(...)]` custom validators do not imply a status code. Response
+  examples, headers, callbacks, webhooks, links, parameter descriptions and
+  non-JSON request content types are not generated by this implementation, and
+  route/response overrides in `openapi.toml` reject unknown keys rather than
+  accepting raw OpenAPI fragments.
+- **Scanning limits.** Only route macros visible in source (`get`, `post`,
+  `put`, `delete`, `patch`, `head`, `options` by attribute name, including
+  controller expansion rules) are scanned; routes generated by other macros
+  (`macro_rules!`) or renamed route-macro imports are not recognized.
+  `#[cfg_attr(..., <route macro>)]` is rejected. `#[controller]` requires an
+  inline module, and plain external modules inside a controller are not
+  prefixed/inherited. `#[cfg]` attributes are not evaluated by the scanner:
+  all branches are scanned (routes with different `#[cfg]` attributes may share
+  a scanned shape; conflicting or unconditional duplicates are errors), and
+  the runtime merge only emits routes compiled into the binary. Dependencies
+  are not scanned automatically.
+- **Component naming.** Generic component names use full canonical argument
+  names, which can be long; a component name collision is an error. Request/
+  response divergence uses the `.Input` convention; there is no custom
+  component-name setting.
+- **Missing security/configuration.** A protected route with no `[security]` or
+  route override fails; so do unknown security schemes, empty security arrays on
+  protected routes, security on public/unauthenticated routes, unmatched route
+  overrides, malformed status codes/methods and unknown top-level, route or
+  response override keys. The feature-off minimal `from_inventory` document
+  does not include schemas, security, tags or servers.
 
 ## Tests
 
-`cargo test --workspace` runs every suite; the integration tests live in
-`uad/tests/` and the proc-macro unit tests in `uad-macros/src/`.
-`cargo test --workspace --lib --test routes --test head --test validator --test
-conflicts --test body --test openapi` is the set CI runs on stable, natively on
-both x86_64 and arm64 Ubuntu 26.04 runners; the UI snapshots run in the pinned
-Rust 1.100.1 job.
+`cargo test --workspace` runs every default-feature suite;
+`cargo test --workspace --all-features` also enables `uad/openapi` and runs the
+metadata/runtime-merge tests (`cargo test -p uad --test openapi` runs the 2
+feature-off tests when the example workspace member is not built). Integration tests live in `uad/tests/`,
+`uad-openapi/tests/` and `examples/restaurant-menu/tests/`; proc-macro and
+scanner unit tests live in `uad-macros/src/` and `uad-openapi/src/`. CI runs
+`cargo test --workspace --all-features --lib --test routes --test head --test
+validator --test conflicts --test body --test openapi --test
+openapi_missing_meta --test openapi_duplicate --test schema --test diagnostics
+--test fixtures --test validation` on stable, natively on both x86_64 and arm64
+Ubuntu 26.04 runners; the UI snapshots run in the pinned Rust 1.100.1 job.
 
 | Suite | Tests | What it covers |
 |---|---|---|
@@ -838,11 +1171,21 @@ Rust 1.100.1 job.
 | `uad/src/error.rs`, `openapi.rs`, `validation.rs` (unit) | 7 | `ApiError` constructors and Problem Details mapping, OpenAPI path-item method insertion, character-based `String` length, `Vec` length and `ValidationErrors` accumulation. |
 | `uad/tests/routes.rs` | 50 | Full expansion against the `uad` runtime: controller prefixes and normalization, middleware/authorize propagation, middleware lists and parameterized entries, multiple controller attributes, public opt-out, deduplication, cfg-gated duplicates, trailing-slash distinction, short/fully qualified permission paths and cross-spelling deduplication, named policies and bare `#[authorize]`, policy-specific/global `on_forbidden`, 401/403 bodies, controller + route AND checks, `#[skip_authorize]` auth retention, undefined-policy startup panic, `#[authorize]` above/below the route macro, registered `method` metadata, GET/POST/PUT/DELETE/PATCH/OPTIONS routing, model binding (`#[path]`, `#[query]`, `#[auth]`) end-to-end. |
 | `uad/tests/body.rs` | 7 | `#[body]`, `#[state]`, `#[service]`, `ApiResult<T>` adaptation, RFC 7807 validation errors, `#[derive(Validate)]`/`#[validate]` (including explicit `Result` return, Unicode `max_length`, negative `range` bounds and generic structs). |
-| `uad/tests/openapi.rs` | 2 | `OpenApi::from_inventory` document generation and controller-prefixed paths. |
+| `uad/tests/openapi.rs` | 10 with `--features openapi` (2 without) | Feature-off `OpenApi::from_inventory` document generation and controller-prefixed paths; with `openapi`, `OpenApi::from_bundle` merging of runtime registrations with generated schemas, exclusion of scanned `#[cfg]`-gated routes that are not compiled into the binary, rejection of missing routes, stale metadata, operationId mismatches, absent 400/401/403 responses, security/public/auth inconsistencies and malformed bundles. |
+| `uad/tests/openapi_missing_meta.rs` | 1 | `from_bundle` rejects a runtime route registered without OpenAPI metadata. |
+| `uad/tests/openapi_duplicate.rs` | 1 | `from_bundle` rejects duplicate runtime route registrations. |
 | `uad/tests/head.rs` | 3 | `#[head]` routes answer `HEAD` requests through the shared router, reject other methods, carry their middleware/permissions and record `method = "HEAD"`. |
 | `uad/tests/conflicts.rs` | 2 | Duplicate routes in different modules and in different controllers panic when the method router is built, with both paths, the conflict count and the current handler in the message. |
 | `uad/tests/validator.rs` | 17 | `#[validator]` injection on sync/async functions, destructured/struct/tuple/slice/paren/subpattern/reference parameters, trailing comma, several parameters per validator, several validators in one attribute (order and error), parenthesized first check, stacked attributes, route macro combination and generic validator paths. |
 | `uad/tests/ui.rs` | 44 fixtures | Trybuild compile-fail snapshots for the diagnostics above. |
+| `uad-openapi/src/attrs.rs` (unit) | 2 | Every serde rename rule applied to fields (`lowercase`, `UPPERCASE`, `PascalCase`, `camelCase`, `snake_case`, `SCREAMING_SNAKE_CASE`, `kebab-case`, `SCREAMING-KEBAB-CASE`) and variants, including leading underscores and acronym splitting. |
+| `uad-openapi/src/config.rs` (unit) | 2 | Parses `info`, `servers`, `tags`, `security_schemes`, `security`, `[types]` and `[routes]` overrides; rejects unknown route override keys. |
+| `uad-openapi/src/lib.rs` (unit) | 3 | `Builder` uses the manifest `src` and `openapi.toml` defaults, honors custom source/config paths, does not modify source/manifest/config files, and emits rerun directives for the resolved manifest `Cargo.toml`, config, every scanned source file and relative/absolute extra crates. |
+| `uad-openapi/tests/fixtures.rs` | 3 | Scans the `tests/fixtures/serde` application and compares the complete bundle with `tests/snapshots/serde.json`, covering plain types without serde derives (Rust names and default external enum tagging), serde attributes without derives, serde enum tags, directional field/variant renames, `rename_all_fields(serialize, deserialize)` request/response `.Input` divergence, `Rc<T>`, `Result<(), E>`, skip/default/flatten/newtype/tuple/unit/transparent structs with newtype and override schemas inlined at use sites, generics/recursion, containers, chrono/uuid/`Value`, validation constraints, aliases/reexports, controllers/nesting/inheritance/`#[skip_authorize]`/`#[public]`, route/doc overrides, success statuses 201/204, extra responses, security overrides, path/query/body extractors, tuple/struct path params, text/plain and unit responses. |
+| `uad-openapi/tests/validation.rs` | 1 | Validates the fixture bundle against the official OpenAPI 3.1 JSON Schema (`tests/schemas/openapi-3.1-schema.json`) with `jsonschema`; the shared helper in `tests/common/mod.rs` also validates every successful bundle produced by `schema.rs` and `diagnostics.rs`. |
+| `uad-openapi/tests/schema.rs` | 2 | Generates struct/query/path/body/validation bundles, validates them as OpenAPI 3.1, checks inline `ProtectedId` newtype override schemas, security/status responses; rejects unresolved types with `file:line`. |
+| `uad-openapi/tests/diagnostics.rs` | 21 | External/private modules, imports/reexports/aliases/extra crates, plain types without serde derives and with serde attributes, qualified attributes, cfg-gated route coexistence/conflicts and `#[cfg_attr]` rejection, invalid route macro combinations/extractor shapes/return types/map keys/flatten/enum/serde/validate forms, recursive newtype unwrapping in path/query/body/response/flatten positions (private fields, transparent, aliases, generic wrappers, derived newtypes, non-transparent named structs remaining objects), hand-written `Serialize`/`Deserialize` (short/qualified/extra-crate) and `from`/`try_from`/`into`/`with`/`serialize_with`/`deserialize_with` newtype diagnostics and overrides, transparent marker diagnostics, recursive newtype cycle errors, non-newtype manual marker overrides, unresolved imports/aliases/type overrides with `file:line`, invalid security/route/config files, `Builder::generate_to` output, and OpenAPI 3.1 validation of every successful bundle. |
+| `examples/restaurant-menu/tests/openapi.rs` | 2 | End-to-end `GET /restaurants/{restaurant_id}/menu` (`State + Extension<CurrentUser> + Path<ProtectedId> -> ApiResult<FullMenuResponse>`, `#[authorize]`): merges `uad::openapi::schemas!` at runtime, validates the full document against OpenAPI 3.1, asserts paths, operationId, direct `{"type":"string"}` path schema (no `ProtectedId` component), doc summary/description, security, 401 without 403, and component refs; also runs the exporter binary and compares the written JSON. |
 
 The `include!("support/app.rs")` resolves relative to the test source file.
 `uad/tests/support/app.rs` defines only the application-owned stand-in types
@@ -878,11 +1221,27 @@ cd examples/example-http-server
 cargo run
 ```
 
+`examples/restaurant-menu` is the workspace example for the full OpenAPI
+pipeline. It enables `uad = { features = ["openapi"] }`, uses `uad-openapi` in
+`build.rs`, defines `ProtectedId` as a single-field newtype whose schema is
+unwrapped inline to `{"type":"string"}` for the path parameter without a
+`[types]` override or component, and registers
+`GET /restaurants/{restaurant_id}/menu` with `#[authorize]`. Its binary merges
+`uad::openapi::schemas!()` at runtime and exports the finished document as
+pretty-printed JSON (`openapi.json` by default, or the path given as the first
+argument), and its test validates the merged document against the official
+OpenAPI 3.1 schema:
+
+```sh
+cargo run -p restaurant-menu -- examples/restaurant-menu/openapi.json
+cargo test -p restaurant-menu
+```
+
 ## Migrating from 0.3.x to 0.4.0
 
 `0.4.0` turns the repository into a workspace and adds the `uad` runtime crate:
 
-- Depend on `uad = "0.4.1"` instead of `uad-macros`; the macros are re-exported by
+- Depend on `uad = "0.4.2"` instead of `uad-macros`; the macros are re-exported by
   `uad`.
 - Delete the application's `routing.rs`, `auth.rs` and `validation_rules.rs`
   files. Build the router with `uad::routing::build_router(state, auth)`.
@@ -922,23 +1281,26 @@ cargo run
 
 Publishing runs in `.github/workflows/ci.yml`. A `pull_request` or manual run
 only performs the checks; pushing a `v<version>` tag runs the same checks plus
-the release jobs, which verify that the tag matches the version in both
-workspace `Cargo.toml` files (`uad-macros` and `uad`), then package and publish
-them in dependency order (`uad-macros` before `uad`). Before either crate exists
-on crates.io, `cargo package --locked --workspace` verifies `uad` against a
-temporary local registry containing this release's `uad-macros`. The publish
-step checks the crates.io index with `cargo info --registry crates-io` and skips
-crates whose version is already published, so re-running a tag push after a
-partial release only uploads the missing crate.
+the release jobs, which verify that the tag matches the version in all three
+publishable workspace `Cargo.toml` files (`uad-macros`, `uad-openapi` and
+`uad`), then package and publish them in dependency order (`uad-macros`,
+`uad-openapi`, then `uad`). Before either dependency exists on crates.io,
+`cargo package --locked --workspace --exclude restaurant-menu` verifies the
+three publishable crates against a temporary local registry; resuming a partial
+release packages each crate directly. The publish step checks the crates.io
+index with `cargo info --registry crates-io` and skips crates whose version is
+already published, so re-running a tag push after a partial release only
+uploads the missing crate.
 
-1. Bump `version` in `uad-macros/Cargo.toml` and `uad/Cargo.toml` and commit the
-   change.
+1. Bump `version` in `uad-macros/Cargo.toml`, `uad-openapi/Cargo.toml` and
+   `uad/Cargo.toml` (and the `uad-macros` dependency version in `uad/Cargo.toml`)
+   and commit the change.
 2. Tag the commit and push the tag:
 
    ```sh
-   git tag v0.4.1
+   git tag v0.4.2
    git push origin 0.4.x
-   git push origin v0.4.1
+   git push origin v0.4.2
    ```
 
 One-time setup: create a token at <https://crates.io/settings/tokens> and store

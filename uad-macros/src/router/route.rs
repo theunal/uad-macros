@@ -38,6 +38,16 @@ fn expand(
     let path = parse_route_path(attr)?;
     let mut func: ItemFn = syn::parse(item)?;
 
+    #[cfg(feature = "openapi")]
+    let openapi_inputs = collect_openapi_inputs(&func.sig.inputs);
+    #[cfg(feature = "openapi")]
+    let openapi_docs = doc_summary_description(&func.attrs);
+    #[cfg(feature = "openapi")]
+    let openapi_return_type = match &func.sig.output {
+        syn::ReturnType::Default => None,
+        syn::ReturnType::Type(_, ty) => Some(quote!(#ty).to_string()),
+    };
+
     let fn_name = func.sig.ident.clone();
     let method_router_fn_name =
         syn::Ident::new(&format!("__route_method_router_{fn_name}"), fn_name.span());
@@ -240,6 +250,74 @@ fn expand(
     let payload_name = syn::Ident::new(&format!("__UAD_ROUTE_PAYLOAD_{fn_name}"), fn_name.span());
     let state_path: syn::Path = syn::parse_quote!(std::sync::Arc<crate::state::AppState>);
 
+    #[cfg(feature = "openapi")]
+    let openapi_meta_name =
+        syn::Ident::new(&format!("__UAD_ROUTE_OPENAPI_{fn_name}"), fn_name.span());
+    #[cfg(feature = "openapi")]
+    let openapi_meta_tokens = {
+        let path_params = openapi_inputs.path.iter().map(|(binding, ty)| {
+            quote! {
+                ::uad::openapi::RouteParamMeta { binding: #binding, ty: #ty }
+            }
+        });
+        let query_params = openapi_inputs.query.iter().map(|(binding, ty)| {
+            quote! {
+                ::uad::openapi::RouteParamMeta { binding: #binding, ty: #ty }
+            }
+        });
+        let body = match &openapi_inputs.body {
+            Some((binding, ty)) => quote! {
+                Some(::uad::openapi::RouteParamMeta { binding: #binding, ty: #ty })
+            },
+            None => quote! { None },
+        };
+        let return_type = match &openapi_return_type {
+            Some(ty) => quote! { Some(#ty) },
+            None => quote! { None },
+        };
+        let summary = match &openapi_docs.0 {
+            Some(s) => quote! { Some(#s) },
+            None => quote! { None },
+        };
+        let description = match &openapi_docs.1 {
+            Some(s) => quote! { Some(#s) },
+            None => quote! { None },
+        };
+        let validate = !transform.validate.is_empty();
+        let requires_auth = has_auth || needs_auth;
+        let has_policy_or_permission = authorize_args
+            .iter()
+            .any(|args| args.policy.is_some() || !args.permissions.is_empty());
+        quote! {
+            #[doc(hidden)]
+            #[allow(non_upper_case_globals)]
+            static #openapi_meta_name: ::uad::openapi::RouteMeta =
+                ::uad::openapi::RouteMeta {
+                    handler: #fn_name_str,
+                    module_path: ::core::module_path!(),
+                    file: ::core::file!(),
+                    line: ::core::line!(),
+                    public: #is_public,
+                    path_params: &[#(#path_params),*],
+                    query_params: &[#(#query_params),*],
+                    body: #body,
+                    return_type: #return_type,
+                    validate: #validate,
+                    has_auth: #requires_auth,
+                    has_authorize: #has_authorize,
+                    has_policy_or_permission: #has_policy_or_permission,
+                    summary: #summary,
+                    description: #description,
+                };
+        }
+    };
+    #[cfg(feature = "openapi")]
+    let openapi_with_tokens = quote! { .with_openapi(&#openapi_meta_name) };
+    #[cfg(not(feature = "openapi"))]
+    let openapi_meta_tokens = quote! {};
+    #[cfg(not(feature = "openapi"))]
+    let openapi_with_tokens = quote! {};
+
     let anchor = if anchor_permission_paths.is_empty() {
         quote! {}
     } else {
@@ -257,6 +335,7 @@ fn expand(
         #anchor
         #func
         #json_wrapper_tokens
+        #openapi_meta_tokens
 
         #[doc(hidden)]
         fn #method_router_fn_name() -> ::uad::axum::routing::MethodRouter<#state_path> {
@@ -335,9 +414,142 @@ fn expand(
                 &#payload_name,
                 &[#(#middleware_tokens),*],
                 #is_public,
-            )
+            ) #openapi_with_tokens
         }
     })
+}
+
+#[cfg(feature = "openapi")]
+struct OpenApiInputs {
+    path: Vec<(String, String)>,
+    query: Vec<(String, String)>,
+    body: Option<(String, String)>,
+}
+
+#[cfg(feature = "openapi")]
+fn collect_openapi_inputs(
+    inputs: &syn::punctuated::Punctuated<syn::FnArg, syn::Token![,]>,
+) -> OpenApiInputs {
+    let mut out = OpenApiInputs {
+        path: Vec::new(),
+        query: Vec::new(),
+        body: None,
+    };
+    for arg in inputs {
+        let syn::FnArg::Typed(pat_type) = arg else {
+            continue;
+        };
+        let binding = match &*pat_type.pat {
+            syn::Pat::Ident(ident) => ident.ident.to_string(),
+            _ => String::new(),
+        };
+        let mut marker: Option<&'static str> = None;
+        for attr in &pat_type.attrs {
+            let Some(name) = attr.path().segments.last().map(|s| s.ident.to_string()) else {
+                continue;
+            };
+            match name.as_str() {
+                "path" => marker = Some("path"),
+                "query" => marker = Some("query"),
+                "body" => marker = Some("body"),
+                _ => {}
+            }
+        }
+        if let Some(kind) = marker {
+            let raw_ty = quote!(#pat_type.ty).to_string();
+            match kind {
+                "path" => out.path.push((binding, raw_ty)),
+                "query" => out.query.push((binding, raw_ty)),
+                "body" => out.body = Some((binding, raw_ty)),
+                _ => {}
+            }
+            continue;
+        }
+        if let Some((extractor, inner)) = explicit_extractor_type(&pat_type.ty) {
+            let ty = quote!(#inner).to_string();
+            match extractor {
+                "Path" => out.path.push((binding, ty)),
+                "Query" => out.query.push((binding, ty)),
+                "Json" => out.body = Some((binding, ty)),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+#[cfg(feature = "openapi")]
+fn explicit_extractor_type(ty: &syn::Type) -> Option<(&'static str, syn::Type)> {
+    let syn::Type::Path(type_path) = ty else {
+        return None;
+    };
+    let last = type_path.path.segments.last()?;
+    let extractor = match last.ident.to_string().as_str() {
+        "Path" => "Path",
+        "Query" => "Query",
+        "Json" => "Json",
+        "Extension" => "Extension",
+        _ => return None,
+    };
+    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
+        return None;
+    };
+    for arg in &args.args {
+        if let syn::GenericArgument::Type(inner) = arg {
+            return Some((extractor, inner.clone()));
+        }
+    }
+    None
+}
+
+#[cfg(feature = "openapi")]
+fn doc_summary_description(attrs: &[syn::Attribute]) -> (Option<String>, Option<String>) {
+    let mut lines = Vec::new();
+    for attr in attrs {
+        if attr
+            .path()
+            .segments
+            .last()
+            .map(|s| s.ident.to_string())
+            .as_deref()
+            != Some("doc")
+        {
+            continue;
+        }
+        if let syn::Meta::NameValue(nv) = &attr.meta
+            && let syn::Expr::Lit(expr) = &nv.value
+            && let syn::Lit::Str(s) = &expr.lit
+        {
+            let raw = s.value();
+            let line = raw.strip_prefix(' ').unwrap_or(&raw).trim_end().to_string();
+            lines.push(line);
+        }
+    }
+    if lines.is_empty() {
+        return (None, None);
+    }
+    let mut paragraphs: Vec<String> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    for line in &lines {
+        if line.trim().is_empty() {
+            if !current.is_empty() {
+                paragraphs.push(current.join(" "));
+                current.clear();
+            }
+        } else {
+            current.push(line.trim());
+        }
+    }
+    if !current.is_empty() {
+        paragraphs.push(current.join(" "));
+    }
+    let summary = paragraphs.first().cloned();
+    let description = if paragraphs.len() > 1 {
+        Some(paragraphs[1..].join("\n\n"))
+    } else {
+        None
+    };
+    (summary, description)
 }
 
 /// True if any path segment in the type is exactly `name`

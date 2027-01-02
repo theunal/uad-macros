@@ -1,6 +1,6 @@
 [package]
 name = "uad-macros"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 description = "Procedural macros for the uad Axum framework: route registration, controllers, middleware, authorization and request validation"
 repository = "https://github.com/theunal/uad-macros"
@@ -9,6 +9,9 @@ readme = "../README.md"
 license = "MIT OR Apache-2.0"
 keywords = ["axum", "routing", "macros", "web", "validation"]
 categories = ["web-programming", "development-tools::procedural-macro-helpers"]
+
+[features]
+openapi = []
 
 [lib]
 proc-macro = true
