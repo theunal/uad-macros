@@ -15,13 +15,13 @@ attribute macros. The repository is a Cargo workspace with two crates:
 
 ```toml
 [dependencies]
-uad = "0.4"
+uad = "0.4.1"
 ```
 
 ## Quick start
 
 ```rust
-// Cargo.toml: uad = "0.4" (the only dependency you add)
+// Cargo.toml: uad = "0.4.1" (the only dependency you add)
 use std::sync::Arc;
 use axum::Extension;
 use uad::auth::{Authorization, HasPermissions, Policy};
@@ -882,7 +882,7 @@ cargo run
 
 `0.4.0` turns the repository into a workspace and adds the `uad` runtime crate:
 
-- Depend on `uad = "0.4"` instead of `uad-macros`; the macros are re-exported by
+- Depend on `uad = "0.4.1"` instead of `uad-macros`; the macros are re-exported by
   `uad`.
 - Delete the application's `routing.rs`, `auth.rs` and `validation_rules.rs`
   files. Build the router with `uad::routing::build_router(state, auth)`.
