@@ -44,8 +44,10 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         }
     }
 
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+
     Ok(quote! {
-        impl ::uad::validation::Validate for #name {
+        impl #impl_generics ::uad::validation::Validate for #name #ty_generics #where_clause {
             fn validate(&self) -> ::core::result::Result<(), ::uad::validation::ValidationErrors> {
                 let mut errors = ::uad::validation::ValidationErrors::default();
                 #(#checks)*
@@ -127,14 +129,30 @@ fn parse_range(list: &syn::MetaList) -> syn::Result<Rule> {
             "`range` needs `min = N` and/or `max = N`",
         ));
     }
+    if let (Some(lo), Some(hi)) = (&min, &max)
+        && let (Ok(lo_value), Ok(hi_value)) = (lo.parse::<i128>(), hi.parse::<i128>())
+        && lo_value > hi_value
+    {
+        return Err(syn::Error::new_spanned(
+            list,
+            "`range` min must be less than or equal to max",
+        ));
+    }
     Ok(Rule::Range { min, max })
 }
 
-/// Unsuffixed base-10 digits of an integer literal expression (`100`).
+/// Base-10 integer literal expression (`100` or `-5`), without suffix.
 fn integer(expr: &syn::Expr) -> syn::Result<String> {
     match expr {
         syn::Expr::Lit(expr_lit) => match &expr_lit.lit {
             syn::Lit::Int(i) => Ok(i.base10_digits().to_string()),
+            _ => Err(syn::Error::new_spanned(expr, "expected an integer literal")),
+        },
+        syn::Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Neg(_)) => match &*unary.expr {
+            syn::Expr::Lit(expr_lit) => match &expr_lit.lit {
+                syn::Lit::Int(i) => Ok(format!("-{}", i.base10_digits())),
+                _ => Err(syn::Error::new_spanned(expr, "expected an integer literal")),
+            },
             _ => Err(syn::Error::new_spanned(expr, "expected an integer literal")),
         },
         _ => Err(syn::Error::new_spanned(expr, "expected an integer literal")),
@@ -199,5 +217,184 @@ fn render_rule(field: &Ident, rule: Rule) -> proc_macro2::TokenStream {
             }
             (None, None) => unreachable!("range validated to have min and/or max"),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quote::{ToTokens, quote};
+
+    fn expand_struct(tokens: proc_macro2::TokenStream) -> syn::Result<proc_macro2::TokenStream> {
+        let input: DeriveInput = syn::parse2(tokens).unwrap();
+        expand(&input)
+    }
+
+    fn compact(tokens: &proc_macro2::TokenStream) -> String {
+        tokens
+            .to_string()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    }
+
+    #[test]
+    fn renders_all_supported_rules() {
+        let ts = expand_struct(quote! {
+            struct CreateUser {
+                #[validate(required, max_length = 10)]
+                name: String,
+                #[validate(range(min = 1, max = 150))]
+                age: i32,
+            }
+        })
+        .unwrap();
+        let rendered = compact(&ts);
+        assert!(rendered.contains("Required::is_missing"), "{rendered}");
+        assert!(rendered.contains("HasLen::len"), "{rendered}");
+        assert!(rendered.contains("nameisrequired"), "{rendered}");
+        assert!(rendered.contains("mustbeatmost10characters"), "{rendered}");
+        assert!(rendered.contains("between1and150"), "{rendered}");
+    }
+
+    #[test]
+    fn negative_range_bounds_are_supported() {
+        let ts = expand_struct(quote! {
+            struct Temp {
+                #[validate(range(min = -40, max = 50))]
+                celsius: i32,
+            }
+        })
+        .unwrap();
+        let rendered = compact(&ts);
+        assert!(rendered.contains("between-40and50"), "{rendered}");
+        assert!(rendered.contains("-40<=self.celsius"), "{rendered}");
+    }
+
+    #[test]
+    fn single_sided_ranges_render_the_matching_bound() {
+        let ts = expand_struct(quote! {
+            struct Score {
+                #[validate(range(min = 0))]
+                low: i32,
+                #[validate(range(max = 100))]
+                high: i32,
+            }
+        })
+        .unwrap();
+        let rendered = compact(&ts);
+        assert!(rendered.contains("lowmustbeatleast0"), "{rendered}");
+        assert!(rendered.contains("highmustbeatmost100"), "{rendered}");
+    }
+
+    #[test]
+    fn range_with_min_above_max_is_rejected() {
+        let err = expand_struct(quote! {
+            struct Bad {
+                #[validate(range(min = 10, max = 1))]
+                n: i32,
+            }
+        })
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("`range` min must be less than or equal to max"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn empty_range_is_rejected() {
+        let err = expand_struct(quote! {
+            struct Bad {
+                #[validate(range())]
+                n: i32,
+            }
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("`range` needs"), "{err}");
+    }
+
+    #[test]
+    fn non_integer_range_bound_is_rejected() {
+        let err = expand_struct(quote! {
+            struct Bad {
+                #[validate(range(min = "zero"))]
+                n: i32,
+            }
+        })
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("expected an integer literal"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn unknown_rule_is_rejected() {
+        let err = expand_struct(quote! {
+            struct Bad {
+                #[validate(email)]
+                email: String,
+            }
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("unknown validate rule"), "{err}");
+    }
+
+    #[test]
+    fn bare_validate_attribute_on_field_is_rejected() {
+        let err = expand_struct(quote! {
+            struct Bad {
+                #[validate]
+                name: String,
+            }
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("takes a rule list"), "{err}");
+    }
+
+    #[test]
+    fn tuple_structs_and_enums_are_rejected() {
+        for tokens in [
+            quote!(
+                struct Point(i32);
+            ),
+            quote!(
+                enum E {
+                    A,
+                }
+            ),
+            quote!(
+                struct Unit;
+            ),
+        ] {
+            let err = expand_struct(tokens).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("only be derived for structs with named fields"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn generic_structs_keep_their_generics_and_where_clause() {
+        let ts = expand_struct(quote! {
+            struct Wrapper<T>
+            where
+                T: Clone,
+            {
+                #[validate(required)]
+                value: Option<T>,
+            }
+        })
+        .unwrap();
+        let item: syn::ItemImpl = syn::parse2(ts).unwrap();
+        assert_eq!(item.generics.params.len(), 1);
+        assert!(item.generics.where_clause.is_some());
+        let rendered = compact(&item.to_token_stream());
+        assert!(rendered.contains("forWrapper<T>"), "{rendered}");
+        assert!(rendered.contains("whereT:Clone"), "{rendered}");
     }
 }

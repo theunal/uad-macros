@@ -1,0 +1,5 @@
+error: #[validate] requires a binding marker such as #[body], #[query], #[path], #[state], #[service]
+ --> tests/ui/validate_without_binding.rs:5:16
+  |
+5 | async fn items(#[validate] q: String) {}
+  |                ^^^^^^^^^^^^^^^^^^^^^

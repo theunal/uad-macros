@@ -55,7 +55,8 @@ impl<T> Required for Vec<T> {
     }
 }
 
-/// Length rule support: `String` and `Vec` have a byte/element length.
+/// Length rule support: `String` counts Unicode scalar values (characters),
+/// `Vec` counts elements.
 pub trait HasLen {
     fn len(&self) -> usize;
 
@@ -66,7 +67,7 @@ pub trait HasLen {
 
 impl HasLen for String {
     fn len(&self) -> usize {
-        self.len()
+        self.chars().count()
     }
 }
 
@@ -85,4 +86,36 @@ pub fn validate_entity<V: Validator<T>, T>(
     value: &T,
 ) -> Result<(), ValidationError> {
     validator.check(value).map_err(ValidationError)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn string_len_counts_characters_not_bytes() {
+        let text = "şğü".to_string();
+        assert_eq!(text.len(), 6);
+        assert_eq!(HasLen::len(&text), 3);
+        assert!(!HasLen::is_empty(&text));
+    }
+
+    #[test]
+    fn vec_len_counts_elements() {
+        let values = vec![1, 2, 3];
+        assert_eq!(HasLen::len(&values), 3);
+        assert!(HasLen::is_empty(&Vec::<i32>::new()));
+    }
+
+    #[test]
+    fn validation_errors_accumulate_per_field() {
+        let mut errors = ValidationErrors::default();
+        assert!(errors.is_empty());
+        errors.push("name", "name is required");
+        errors.push("name", "name is too long");
+        errors.push("age", "age must be positive");
+        assert!(!errors.is_empty());
+        assert_eq!(errors.fields["name"].len(), 2);
+        assert_eq!(errors.fields["age"], vec!["age must be positive"]);
+    }
 }

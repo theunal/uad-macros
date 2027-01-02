@@ -1,0 +1,5 @@
+error: `Validate` can only be derived for structs with named fields
+ --> tests/ui/validate_derive_tuple.rs:4:1
+  |
+4 | struct Point(i32);
+  | ^^^^^^^^^^^^^^^^^^

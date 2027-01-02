@@ -1,0 +1,5 @@
+error: unknown validate rule; supported: `required`, `max_length = N`, `range(min = N, max = N)`
+ --> tests/ui/validate_derive_unknown_rule.rs:5:16
+  |
+5 |     #[validate(email)]
+  |                ^^^^^

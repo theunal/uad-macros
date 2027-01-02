@@ -1,0 +1,5 @@
+error: a parameter can carry at most one #[validate]
+ --> tests/ui/validate_multiple.rs:5:37
+  |
+5 | async fn items(#[query] #[validate] #[validate] q: String) {}
+  |                                     ^^^^^^^^^^^

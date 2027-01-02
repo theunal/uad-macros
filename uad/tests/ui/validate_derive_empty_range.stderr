@@ -1,0 +1,5 @@
+error: `range` needs `min = N` and/or `max = N`
+ --> tests/ui/validate_derive_empty_range.rs:5:16
+  |
+5 |     #[validate(range())]
+  |                ^^^^^^^

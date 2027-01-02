@@ -1,0 +1,5 @@
+error: #[validate] requires the handler to return ApiResult<T> or Result<T, E> where E: From<uad::validation::ValidationErrors>
+  --> tests/ui/validate_return_type.rs:11:49
+   |
+11 | async fn create(#[body] #[validate] body: Body) -> &'static str {
+   |                                                 ^^^^^^^^^^^^^^^

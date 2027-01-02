@@ -1,0 +1,5 @@
+error: #[validate] takes no arguments
+ --> tests/ui/validate_args.rs:5:25
+  |
+5 | async fn items(#[query] #[validate(foo)] q: String) {}
+  |                         ^^^^^^^^^^^^^^^^

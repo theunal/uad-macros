@@ -147,7 +147,7 @@ directly below the owner instead of using a thread-local side channel.
 | `uad-macros/src/lib.rs` | Proc-macro entry points (`get`, `post`, …, `controller`, `middleware`, `authorize`, `public`, `validator`). |
 | `uad-macros/src/router/*.rs` | Route/controller/middleware/authorize expansion and attribute helpers. |
 | `uad-macros/src/validator/mod.rs` | `#[validator(Validator, param)]` expansion and parameter lookup. |
-| `uad/tests/` | Route, head, validator, conflict and trybuild UI tests (see [Tests](#tests)). |
+| `uad/tests/` | Route, body, head, validator, conflict, OpenAPI and trybuild UI tests (see [Tests](#tests)). |
 
 ## Macros
 
@@ -249,7 +249,7 @@ is also emitted that re-emits the original permission paths (short or fully
 qualified), so IDE "go to definition" inside the attribute still lands on the
 enum.
 
-### Model binding (`#[query]`, `#[path]`, `#[auth]`, `#[body]`)
+### Model binding (`#[query]`, `#[path]`, `#[auth]`, `#[body]`, `#[state]`, `#[service]`)
 
 Route macros read parameter attributes and wrap the parameter in the matching
 Axum extractor (both the pattern and the type), so the bound variable holds the
@@ -657,8 +657,9 @@ option.
 ### `#[derive(Validate)]` and `#[validate]`
 
 Declarative, .NET-style model validation: derive `Validate` on a struct and
-annotate fields, then add a bare `#[validate]` on the binding to run the check
-when the route macro builds the handler.
+annotate fields, then add a bare `#[validate]` on the binding. The route macro
+injects a validation call at the start of the handler body, so it runs on every
+request after extraction and authorization.
 
 ```rust
 #[derive(uad::serde::Deserialize, uad::Validate)]
@@ -679,11 +680,16 @@ pub async fn create_user(
 ```
 
 Supported rules: `required` (`Option`/`String`/`Vec`), `max_length = N`
-(`String`/`Vec`), `range(min = N, max = N)` (integers; `min`/`max` are
-optional). Failures become an `ApiError::validation(...)` with the field errors,
-serialized as Problem Details `errors` (a `400 Bad Request`). `#[validate]`
-requires a binding marker (`#[body]`, `#[query]`, `#[path]`, `#[state]`,
-`#[service]`) and an `ApiResult<T>` (or `Result<T, E>`) return type.
+(`String`/`Vec`; counts Unicode characters for `String` and elements for `Vec`),
+`range(min = N, max = N)` (integers; `min`/`max` are optional, negative bounds
+are supported, and `min > max` is rejected at compile time). Failures become an
+`ApiError::validation(...)` with the field errors, serialized as Problem Details
+`errors` (a `400 Bad Request`). `#[validate]` requires a binding marker
+(`#[body]`, `#[query]`, `#[path]`, `#[state]`, `#[service]`) and an
+`ApiResult<T>` (or `Result<T, E>` where `E: From<ValidationErrors>`) return
+type; any other return type is rejected by the route macro with a clear error.
+`#[derive(Validate)]` can be used on generic structs; their type parameters and
+`where` clause are preserved on the generated impl.
 
 ## Path normalization and conflict rules
 
@@ -787,7 +793,12 @@ The macros reject, among others:
 - `#[skip_authorize]` with arguments, on a module, or on a route outside a
   `#[controller]`;
 - `#[validator]` with malformed arguments or naming a parameter that does
-  not exist.
+  not exist;
+- `#[validate]` without a binding marker, used more than once on a parameter,
+  with arguments, or on a handler that does not return `ApiResult<T>` /
+  `Result<T, E>`;
+- `#[derive(Validate)]` on a tuple/unit struct or enum, with an unknown rule,
+  a malformed or empty `range`, or `range` with `min > max`.
 
 ## OpenAPI export
 
@@ -817,17 +828,21 @@ need type metadata (planned via `utoipa` integration).
 `cargo test --workspace` runs every suite; the integration tests live in
 `uad/tests/` and the proc-macro unit tests in `uad-macros/src/`.
 `cargo test --workspace --lib --test routes --test head --test validator --test
-conflicts` is the set CI runs on stable, natively on both x86_64 and arm64
-Ubuntu 26.04 runners.
+conflicts --test body --test openapi` is the set CI runs on stable, natively on
+both x86_64 and arm64 Ubuntu 26.04 runners; the UI snapshots run in the pinned
+Rust 1.100.1 job.
 
 | Suite | Tests | What it covers |
 |---|---|---|
-| `uad-macros/src/router/common.rs`, `authorize.rs`, `binding.rs`, `validator/mod.rs` (unit) | 55 | Path normalization/joining, route-shape conflict rules, attribute detection and marker relocation, middleware list/kind parsing/emission (including parameters), model-binding marker transformation and diagnostics, `#[authorize]` policy/permission argument parsing, short and fully qualified permission path parsing, validator argument parsing (single/multiple parameters, grouped checks, malformed input), binding walk and parameter diagnostics. |
-| `uad/tests/routes.rs` | 50 | Full expansion against the `uad` runtime: controller prefixes and normalization, middleware/authorize propagation, middleware lists and parameterized entries, multiple controller attributes, public opt-out, deduplication, cfg-gated duplicates, trailing-slash distinction, short/fully qualified permission paths and cross-spelling deduplication, named policies and bare `#[authorize]`, policy-specific/global `on_forbidden`, 401/403 bodies, controller + route AND checks, `#[skip_authorize]` auth retention, undefined-policy startup panic, `#[authorize]` above/below the route macro, registered `method` metadata, GET/POST/PUT/DELETE/PATCH/OPTIONS routing. |
+| `uad-macros/src/router/common.rs`, `authorize.rs`, `binding.rs`, `validator/mod.rs`, `validate.rs` (unit) | 74 | Path normalization/joining, route-shape conflict rules, attribute detection and marker relocation, middleware list/kind parsing/emission (including parameters), model-binding marker transformation and diagnostics, `#[derive(Validate)]` rule parsing/rendering (including negative ranges, bounds validation and generic structs), `#[authorize]` policy/permission argument parsing, short and fully qualified permission path parsing, validator argument parsing (single/multiple parameters, grouped checks, malformed input), binding walk and parameter diagnostics. |
+| `uad/src/error.rs`, `openapi.rs`, `validation.rs` (unit) | 7 | `ApiError` constructors and Problem Details mapping, OpenAPI path-item method insertion, character-based `String` length, `Vec` length and `ValidationErrors` accumulation. |
+| `uad/tests/routes.rs` | 50 | Full expansion against the `uad` runtime: controller prefixes and normalization, middleware/authorize propagation, middleware lists and parameterized entries, multiple controller attributes, public opt-out, deduplication, cfg-gated duplicates, trailing-slash distinction, short/fully qualified permission paths and cross-spelling deduplication, named policies and bare `#[authorize]`, policy-specific/global `on_forbidden`, 401/403 bodies, controller + route AND checks, `#[skip_authorize]` auth retention, undefined-policy startup panic, `#[authorize]` above/below the route macro, registered `method` metadata, GET/POST/PUT/DELETE/PATCH/OPTIONS routing, model binding (`#[path]`, `#[query]`, `#[auth]`) end-to-end. |
+| `uad/tests/body.rs` | 7 | `#[body]`, `#[state]`, `#[service]`, `ApiResult<T>` adaptation, RFC 7807 validation errors, `#[derive(Validate)]`/`#[validate]` (including explicit `Result` return, Unicode `max_length`, negative `range` bounds and generic structs). |
+| `uad/tests/openapi.rs` | 2 | `OpenApi::from_inventory` document generation and controller-prefixed paths. |
 | `uad/tests/head.rs` | 3 | `#[head]` routes answer `HEAD` requests through the shared router, reject other methods, carry their middleware/permissions and record `method = "HEAD"`. |
 | `uad/tests/conflicts.rs` | 2 | Duplicate routes in different modules and in different controllers panic when the method router is built, with both paths, the conflict count and the current handler in the message. |
 | `uad/tests/validator.rs` | 17 | `#[validator]` injection on sync/async functions, destructured/struct/tuple/slice/paren/subpattern/reference parameters, trailing comma, several parameters per validator, several validators in one attribute (order and error), parenthesized first check, stacked attributes, route macro combination and generic validator paths. |
-| `uad/tests/ui.rs` | 34 fixtures | Trybuild compile-fail snapshots for the diagnostics above. |
+| `uad/tests/ui.rs` | 44 fixtures | Trybuild compile-fail snapshots for the diagnostics above. |
 
 The `include!("support/app.rs")` resolves relative to the test source file.
 `uad/tests/support/app.rs` defines only the application-owned stand-in types

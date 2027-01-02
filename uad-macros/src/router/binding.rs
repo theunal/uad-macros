@@ -196,6 +196,32 @@ pub fn api_result_payload(output: &ReturnType) -> Option<Type> {
     Some(inner.clone())
 }
 
+/// Returns `true` when the function returns `Result<T, E>` (any path ending in
+/// `Result` with exactly two type arguments). Used to allow `#[validate]` on
+/// handlers returning an explicit `Result` in addition to `ApiResult<T>`.
+pub fn returns_result(output: &ReturnType) -> bool {
+    let ReturnType::Type(_, ty) = output else {
+        return false;
+    };
+    let Type::Path(type_path) = &**ty else {
+        return false;
+    };
+    let Some(last) = type_path.path.segments.last() else {
+        return false;
+    };
+    if last.ident != "Result" {
+        return false;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
+        return false;
+    };
+    args.args.len() == 2
+        && args
+            .args
+            .iter()
+            .all(|arg| matches!(arg, syn::GenericArgument::Type(_)))
+}
+
 /// Generates a hidden wrapper that adapts an `ApiResult<T>` handler into an
 /// axum handler returning `Result<Json<T>, ApiError>`.
 ///
@@ -575,6 +601,22 @@ mod tests {
             None
         );
         assert_eq!(payload(ReturnType::Default), None);
+    }
+
+    #[test]
+    fn returns_result_accepts_bare_and_qualified_result() {
+        assert!(returns_result(&syn::parse_quote!(
+            -> Result<UserDto, ApiError>
+        )));
+        assert!(returns_result(&syn::parse_quote!(
+            -> std::result::Result<Json<UserDto>, ApiError>
+        )));
+        assert!(!returns_result(&syn::parse_quote!(-> ApiResult<UserDto>)));
+        assert!(!returns_result(&syn::parse_quote!(-> Json<UserDto>)));
+        assert!(!returns_result(&syn::parse_quote!(
+            -> Result<UserDto>
+        )));
+        assert!(!returns_result(&ReturnType::Default));
     }
 
     #[test]

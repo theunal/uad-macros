@@ -104,6 +104,20 @@ fn expand(
     // Inject a self-validation call at the top of the handler body for every
     // `#[validate]`-marked parameter.
     if !transform.validate.is_empty() {
+        // The injected `return Err(Into::into(e))` needs an error type that can
+        // absorb `ValidationErrors`; reject other return types at the macro so
+        // the user gets a clear diagnostic instead of a type error in the body.
+        if super::binding::api_result_payload(&func.sig.output).is_none()
+            && !super::binding::returns_result(&func.sig.output)
+        {
+            const MESSAGE: &str = "#[validate] requires the handler to return ApiResult<T> or \
+                                   Result<T, E> where E: From<uad::validation::ValidationErrors>";
+            return Err(match &func.sig.output {
+                syn::ReturnType::Type(..) => syn::Error::new_spanned(&func.sig.output, MESSAGE),
+                syn::ReturnType::Default => syn::Error::new(fn_name.span(), MESSAGE),
+            });
+        }
+
         let checks: Vec<_> = transform
             .validate
             .iter()

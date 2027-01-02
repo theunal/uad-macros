@@ -56,7 +56,7 @@ jobs:
       - name: Run tests
         # The UI snapshots are compiler-version specific and run in the pinned
         # `ui` job instead of on stable.
-        run: cargo test --workspace --lib --test routes --test head --test validator --test conflicts
+        run: cargo test --workspace --lib --test routes --test head --test validator --test conflicts --test body --test openapi
 
   msrv:
     name: Check MSRV (1.100.1)

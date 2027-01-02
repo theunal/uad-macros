@@ -69,6 +69,35 @@ async fn binding_validate(
     Ok(UserDto { name: body.name })
 }
 
+// `#[validate]` also works with an explicit `Result<T, E>` return type.
+#[uad_macros::post("/binding-validate-result")]
+#[uad_macros::authorize(Permission::UserWrite)]
+async fn binding_validate_result(
+    #[body]
+    #[validate]
+    body: ValidatedBody,
+) -> Result<uad::axum::Json<UserDto>, uad::ApiError> {
+    Ok(uad::axum::Json(UserDto { name: body.name }))
+}
+
+#[derive(uad::Validate)]
+struct UnicodeName {
+    #[validate(max_length = 3)]
+    name: String,
+}
+
+#[derive(uad::Validate)]
+struct Temperature {
+    #[validate(range(min = -40, max = 50))]
+    celsius: i32,
+}
+
+#[derive(uad::Validate)]
+struct Cursor<T> {
+    #[validate(required)]
+    value: Option<T>,
+}
+
 fn auth_with(user: Option<CurrentUser>) -> Arc<uad::auth::Authorization<CurrentUser, Permission>> {
     Arc::new(
         uad::auth::Authorization::new(move |_headers: axum::http::HeaderMap| {
@@ -202,4 +231,66 @@ async fn derived_validate_rejects_invalid_payload() {
         .unwrap();
     let text = String::from_utf8_lossy(&body);
     assert!(text.contains("age must be between 1 and 150"), "{text}");
+}
+
+#[tokio::test]
+async fn validate_works_with_explicit_result_return() {
+    let user = Some(CurrentUser {
+        permissions: vec![Permission::UserWrite],
+        is_admin: false,
+    });
+    let app = crate::build_router_with_auth(auth_with(user));
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/binding-validate-result")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"name":"","age":30}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&body);
+    assert!(text.contains("name is required"), "{text}");
+}
+
+#[test]
+fn max_length_counts_characters_not_bytes() {
+    let fits = UnicodeName {
+        name: "şşş".to_string(),
+    };
+    assert!(uad::validation::Validate::validate(&fits).is_ok());
+
+    let too_long = UnicodeName {
+        name: "şşşş".to_string(),
+    };
+    let errors = uad::validation::Validate::validate(&too_long).unwrap_err();
+    assert!(errors.fields["name"][0].contains("at most 3 characters"));
+}
+
+#[test]
+fn negative_range_bounds_are_enforced() {
+    assert!(uad::validation::Validate::validate(&Temperature { celsius: -40 }).is_ok());
+    assert!(uad::validation::Validate::validate(&Temperature { celsius: 50 }).is_ok());
+
+    let errors = uad::validation::Validate::validate(&Temperature { celsius: -41 }).unwrap_err();
+    assert_eq!(
+        errors.fields["celsius"],
+        vec!["celsius must be between -40 and 50"]
+    );
+}
+
+#[test]
+fn generic_validated_struct_runs_checks() {
+    let missing: Cursor<i32> = Cursor { value: None };
+    assert!(uad::validation::Validate::validate(&missing).is_err());
+
+    let present: Cursor<i32> = Cursor { value: Some(7) };
+    assert!(uad::validation::Validate::validate(&present).is_ok());
 }
